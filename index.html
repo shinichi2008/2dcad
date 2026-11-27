@@ -12456,7 +12456,7 @@ body.touchUI .menu .it{padding-top:9px;padding-bottom:9px}`;
   bar.innerHTML = `<button data-t="undo" title="取り消し">↶ 戻す</button><button data-t="redo" title="やり直し">↷</button>
 <button data-t="esc" title="Esc: 作図を中断">中断</button><button data-t="enter" title="Enter: 作図を確定">確定</button>
 <button data-t="shift" title="Shift: 水平・垂直・45°に固定(押すたびに入/切)">Shift</button>
-<button data-t="del" title="選んだ図形を消す">削除</button><button data-t="fit" title="図形全体を表示">全体</button><button data-t="hide" title="このボタンを隠す(もう一度指で触ると出ます)">✕</button>`;
+<button data-t="del" title="選んだ図形を消す">削除</button><button data-t="fit" title="図形全体を表示">全体</button><button data-t="num" title="数字を入れるボタンを出す/しまう">123</button><button data-t="hide" title="ボタンを小さくたたむ">▼</button><button data-t="show" title="ボタンを出す">ボタン ▲</button>`;
   document.body.appendChild(bar);
   const key = k => { const ev = new KeyboardEvent('keydown', { key: k, code: k, bubbles: true, cancelable: true }); (document.activeElement && document.activeElement !== document.body ? document.activeElement : cv).dispatchEvent(ev); };
   bar.addEventListener('pointerdown', e => e.stopPropagation());
@@ -12468,11 +12468,28 @@ body.touchUI .menu .it{padding-top:9px;padding-bottom:9px}`;
     else if (t === 'shift') { TOUCH.lock = !TOUCH.lock; b.classList.toggle('on', TOUCH.lock); S.shift = TOUCH.lock; if (S.raw) S.cur = computePoint(S.raw); requestDraw(); setHint(TOUCH.lock ? 'Shift を押している状態です(水平・垂直・45°に固定)' : 'Shift を離しました'); }
     else if (t === 'del') runAct('del');
     else if (t === 'fit') runAct('zoomall');
-    else if (t === 'hide') { document.body.classList.remove('touchUI'); TOUCH.hidden = true; }
+    else if (t === 'hide' || t === 'show') { touchMini(t === 'hide'); }
+    else if (t === 'num') numPad(!document.body.classList.contains('numPad'));
     requestDraw();
   };
 }
-function touchUI(on) { if (on && !TOUCH.hidden) document.body.classList.add('touchUI'); if (!on) { document.body.classList.remove('touchUI'); TOUCH.hidden = false; } TOUCH.on = on; }
+/* 指で触れる端末(iPad など)では、ボタン列をいつも出しておく。▼ で小さくたたみ、「ボタン ▲」で戻す */
+const TOUCH_DEV = (navigator.maxTouchPoints || 0) > 0;
+function touchMini(on) { document.body.classList.toggle('touchMini', !!on); try { localStorage.setItem('draft2d.touchMini', on ? '1' : ''); } catch (e) { } }
+function touchUI(on) {
+  TOUCH.on = on;
+  if (on || TOUCH_DEV) document.body.classList.add('touchUI'); else document.body.classList.remove('touchUI');
+}
+{
+  const st = document.createElement('style');
+  st.textContent = `#touchBar [data-t=show]{display:none}
+body.touchMini #touchBar{left:auto;right:calc(14px + env(safe-area-inset-right));transform:none;padding:4px}
+body.touchMini #touchBar button{display:none}
+body.touchMini #touchBar [data-t=show]{display:block}`;
+  document.head.appendChild(st);
+  try { if (localStorage.getItem('draft2d.touchMini')) document.body.classList.add('touchMini'); } catch (e) { }
+  if (TOUCH_DEV) document.body.classList.add('touchUI');
+}
 /* Shift を固定しているあいだは、すべての操作を Shift を押したまま扱う */
 for (const t of ['pointerdown', 'pointermove', 'pointerup', 'click', 'dblclick'])
   window.addEventListener(t, e => { if (TOUCH.lock && !e.shiftKey) try { Object.defineProperty(e, 'shiftKey', { get: () => true }); } catch (_) { } }, true);
@@ -12567,6 +12584,7 @@ for (const t of ['pointerdown', 'pointermove', 'pointerup', 'click', 'dblclick']
   cv.addEventListener('pointercancel', e => { end(e); if (!TOUCH.pts.size) TOUCH.gest = null; }, true);
   // 長押しで出たメニューの上で指を離したとき、その項目が押されたり、メニューが閉じたりしないように
   cv.addEventListener('touchend', e => { if (TOUCH.noClick && performance.now() - TOUCH.noClick < 600) e.preventDefault(); }, { passive: false });
+  window.addEventListener('pointerdown', () => { TOUCH.noClick = 0; }, true);   // 次に触ったときは普通に押せる
   window.addEventListener('click', e => { if (TOUCH.noClick && performance.now() - TOUCH.noClick < 600) { TOUCH.noClick = 0; e.stopImmediatePropagation(); e.preventDefault(); } }, true);
   // ブラウザ自身のダブルクリックと二重にならないように
   cv.addEventListener('dblclick', e => { if (e.isTrusted && TOUCH.dblAt && performance.now() - TOUCH.dblAt < 600) e.stopImmediatePropagation(); }, true);
@@ -12584,6 +12602,92 @@ for (const t of ['pointerdown', 'pointermove', 'pointerup', 'click', 'dblclick']
       return _dl(name, data, type);
     };
   }
+}
+
+/* ===================== 数字を入れるボタン(テンキー) =====================
+   寸法の入力欄・情報パレットの欄など、いま選んでいる欄に入る。
+   欄を選んでいないときは、作図中なら寸法の入力欄が開く(キーボードで数字を押したときと同じ) */
+{
+  const st = document.createElement('style');
+  st.textContent = `
+#numPad{position:fixed;right:calc(14px + env(safe-area-inset-right));bottom:calc(78px + env(safe-area-inset-bottom));z-index:31;display:none;
+ grid-template-columns:repeat(4,58px);gap:6px;padding:8px;background:rgba(255,255,255,.97);border:1px solid #c8c8c8;border-radius:12px;box-shadow:0 6px 20px rgba(0,0,0,.22)}
+body.dark #numPad{background:rgba(40,40,40,.97);border-color:#555}
+body.numPad #numPad{display:grid}
+#numPad button{height:48px;font-size:19px;border-radius:8px;padding:0}
+#numPad .k-s{font-size:13px}
+#numPad .k-ok{background:#2f7de1;color:#fff;border-color:#2f7de1}
+#numPad .np-h{grid-column:1/-1;font-size:11px;color:#777;text-align:center;line-height:1.2;cursor:grab;touch-action:none;padding:2px 0}
+#touchBar [data-t=num].on{background:#2f7de1;color:#fff;border-color:#2f7de1}`;
+  document.head.appendChild(st);
+  const pad = document.createElement('div'); pad.id = 'numPad';
+  pad.innerHTML = `<div class="np-h">数字の入力(ここをドラッグで移動)</div>
+<button data-k="7">7</button><button data-k="8">8</button><button data-k="9">9</button><button data-k="BS" class="k-s" title="1文字消す">⌫</button>
+<button data-k="4">4</button><button data-k="5">5</button><button data-k="6">6</button><button data-k="Tab" class="k-s" title="次の欄へ">次の欄</button>
+<button data-k="1">1</button><button data-k="2">2</button><button data-k="3">3</button><button data-k="-">−</button>
+<button data-k="0">0</button><button data-k=".">.</button><button data-k="CL" class="k-s" title="欄を空にする">クリア</button><button data-k="Enter" class="k-s k-ok" title="確定(Enter)">確定</button>`;
+  document.body.appendChild(pad);
+  const field = () => { const a = document.activeElement; return a && (a.tagName === 'TEXTAREA' || (a.tagName === 'INPUT' && /^(text|number|search|tel|)$/.test(a.type || ''))) && !a.readOnly && !a.disabled ? a : null; };
+  const fireInput = el => { el.__npTyped = true; el.dispatchEvent(new Event('input', { bubbles: true })); };
+  // ボタンで入れた値は、ブラウザが「変更」とみなさないので、欄を離れるときに自分で知らせる
+  const commit = el => { if (el.__npTyped && el.value !== el.__np0) { el.__np0 = el.value; el.dispatchEvent(new Event('change', { bubbles: true })); } el.__npTyped = false; };
+  document.addEventListener('focusin', e => { const t = e.target; if (t && t.tagName === 'INPUT') { t.__np0 = t.value; t.__npTyped = false; } });
+  document.addEventListener('focusout', e => { const t = e.target; if (t && t.__npTyped) commit(t); });
+  const keyTo = (el, k) => el.dispatchEvent(new KeyboardEvent('keydown', { key: k, code: k, bubbles: true, cancelable: true }));
+  const put = (el, ch) => {
+    try { const a = el.selectionStart, b = el.selectionEnd; el.setRangeText(ch, a, b, 'end'); }
+    catch (e) { el.value += ch; }
+    fireInput(el);
+  };
+  const back = el => {
+    try {
+      let a = el.selectionStart, b = el.selectionEnd; if (a === b && a > 0) a--;
+      el.setRangeText('', a, b, 'end');
+    } catch (e) { el.value = el.value.slice(0, -1); }
+    fireInput(el);
+  };
+  // ボタンを押しても入力欄から外れないように(フォーカスを動かさない)
+  pad.addEventListener('pointerdown', e => { if (e.target.closest('button')) e.preventDefault(); e.stopPropagation(); });
+  pad.addEventListener('click', e => {
+    const b = e.target.closest('[data-k]'); if (!b) return; const k = b.dataset.k;
+    let el = field();
+    if (!el) {
+      // 欄を選んでいない: 作図中・図形を選んでいるときは寸法の入力欄を開く
+      if (/^[0-9.\-]$/.test(k) || k === 'Tab') {
+        if (typeof fdbFromKey === 'function' && !FDB.on) fdbFromKey(/^[0-9.\-]$/.test(k) ? k : undefined);
+        el = field(); if (el) keepNoKb(el);
+        if (!el && !FDB.on) setHint('入力する欄をタップしてから数字を押してください(作図中なら、そのまま数字を押すと寸法の欄が開きます)');
+        return;
+      }
+      if (k === 'Enter') { cv.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true })); requestDraw(); }
+      return;
+    }
+    if (/^[0-9.\-]$/.test(k)) put(el, k);
+    else if (k === 'BS') back(el);
+    else if (k === 'CL') { el.value = ''; fireInput(el); }
+    else if (k === 'Tab') keyTo(el, 'Tab');
+    else if (k === 'Enter') {
+      const ev = new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true });
+      const inFdb = FDB.on;
+      if (!inFdb) commit(el);          // 情報パレットなどの欄: 値を反映
+      el.dispatchEvent(ev);
+      if (!inFdb && document.activeElement === el) el.blur();
+    }
+  });
+  // テンキーを出しているあいだは、欄を選んでも iPad のキーボードを出さない
+  function keepNoKb(el) { if (document.body.classList.contains('numPad') && el && el.tagName === 'INPUT' && !el.dataset.npKb) { el.dataset.npKb = el.getAttribute('inputmode') || '-'; el.setAttribute('inputmode', 'none'); } }
+  document.addEventListener('focusin', e => keepNoKb(e.target));
+  window.numPad = on => {
+    document.body.classList.toggle('numPad', on);
+    const b = document.querySelector('#touchBar [data-t=num]'); if (b) b.classList.toggle('on', on);
+    if (!on) document.querySelectorAll('[data-np-kb]').forEach(el => { const v = el.dataset.npKb; if (v === '-') el.removeAttribute('inputmode'); else el.setAttribute('inputmode', v); delete el.dataset.npKb; });
+    else { const f = field(); if (f) keepNoKb(f); }
+  };
+  // 見出しをドラッグして好きな位置へ
+  const h = pad.querySelector('.np-h'); let D = null;
+  h.addEventListener('pointerdown', e => { const r = pad.getBoundingClientRect(); D = { dx: e.clientX - r.left, dy: e.clientY - r.top }; h.setPointerCapture(e.pointerId); });
+  h.addEventListener('pointermove', e => { if (!D) return; pad.style.left = Math.max(0, Math.min(innerWidth - pad.offsetWidth, e.clientX - D.dx)) + 'px'; pad.style.top = Math.max(0, Math.min(innerHeight - pad.offsetHeight, e.clientY - D.dy)) + 'px'; pad.style.right = 'auto'; pad.style.bottom = 'auto'; });
+  h.addEventListener('pointerup', () => { D = null; });
 }
 
 </script>

@@ -3759,6 +3759,7 @@ function fdbOpen(spec, ch) {
     inp.oninput = () => { FDB.dirty.add(inp.dataset.f); fdbTrack(); if (spec.live && !spec.track) { spec.live(fdbVals(), FDB.dirty); requestDraw(); } };
     inp.onkeydown = e => {
       e.stopPropagation();
+      if (e.code === 'Space' && spec.track) { e.preventDefault(); S.space = true; return; }   // スペース+ドラッグで画面を移動(入力欄に空白は入れない)
       if (e.key === 'Tab') { e.preventDefault(); const j = (i + (e.shiftKey ? -1 : 1) + ins.length) % ins.length; ins[j].focus(); ins[j].select(); }
       else if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); fdbCommit(); }
       else if (e.key === 'Escape') { e.preventDefault(); fdbCancel(); }
@@ -4748,9 +4749,10 @@ function updatePointer(e) {
   $('coords').textContent = `X: ${fmt(S.cur[0], 2)}   Y: ${fmt(S.cur[1], 2)}`;
 }
 cv.addEventListener('pointerdown', e => {
+  // 画面の移動(ホイールボタン・スペース+ドラッグ)は、変形や作図の途中でも続きのまま使える(VW と同じ)
+  if (e.button === 1 || (e.button === 0 && (S.space || S.tool === 'pan'))) { closeMenu(); try { cv.setPointerCapture(e.pointerId); } catch (_) { } S.pan = { x: e.clientX, y: e.clientY, tx: S.view.tx, ty: S.view.ty }; cv.style.cursor = 'grabbing'; e.preventDefault(); return; }
   if (FDB.on) { if (e.button === 0 && FDB.spec && FDB.spec.track) { e.preventDefault(); fdbCommit(); return; } fdbCancel(); }
   cv.focus(); closeMenu(); try { cv.setPointerCapture(e.pointerId); } catch (_) { }
-  if (e.button === 1 || (e.button === 0 && (S.space || S.tool === 'pan'))) { S.pan = { x: e.clientX, y: e.clientY, tx: S.view.tx, ty: S.view.ty }; cv.style.cursor = 'grabbing'; e.preventDefault(); return; }
   const t = TOOLS[S.tool];
   if (e.button === 2) { if (t.enter) t.enter(); else if (t.pts && t.pts.length) { t.cancel(); toolHint(); } requestDraw(); return; }
   if (e.button !== 0) return;
@@ -4763,7 +4765,7 @@ cv.addEventListener('pointermove', e => {
   const t = TOOLS[S.tool]; if (t.move) t.move(e, S.cur, S.raw); requestDraw();
 });
 cv.addEventListener('pointerup', e => {
-  if (S.pan) { S.pan = null; setCursor(); noteView(); return; }
+  if (S.pan) { S.pan = null; cv.style.cursor = S.tool === 'pan' ? 'grab' : ''; setTool.length; if (S.tool !== 'pan') setCursor(); noteView(); if (FDB.on && FDB.spec && FDB.spec.track) { updatePointer(e); S.mouseCur = S.cur; fdbTrack(); } return; }
   if (e.button !== 0) return;
   updatePointer(e); const t = TOOLS[S.tool]; if (t.up) t.up(e, S.cur, S.raw); requestDraw();
 });
@@ -12532,7 +12534,9 @@ for (const t of ['pointerdown', 'pointermove', 'pointerup', 'click', 'dblclick']
     if (e.pointerType === 'touch' && TOUCH.pts.size === 2) {
       // 2本目の指: いまの作図を中断して、拡大縮小・移動に切り替える
       clearLP(); swallow(e);
-      cv.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }));
+      // 1本目の指で新しく始めた操作だけ取り消す(前から続いている変形・作図はそのまま)
+      if (TOUCH.defer) TOUCH.defer = null;
+      else cv.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }));
       const [a, b] = [...TOUCH.pts.values()];
       TOUCH.gest = { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, cx: (a.x + b.x) / 2, cy: (a.y + b.y) / 2 };
       return;
@@ -12542,9 +12546,12 @@ for (const t of ['pointerdown', 'pointermove', 'pointerup', 'click', 'dblclick']
     // 長押し → 右クリック
     clearLP();
     const wasBusy = FDB.on || busy(TOOLS[S.tool]) || !!TOOLS[S.tool].poly;   // 押す前から作図中か(作図中の長押し = 確定、そうでなければメニュー)
+    // 変形・作図の途中で触ったときは、2本指の移動かもしれないので、指を離すまでクリックを送らない
+    if (wasBusy && e.pointerType === 'touch') { swallow(e); TOUCH.defer = { id: e.pointerId, x: e.clientX, y: e.clientY }; }
     TOUCH.lp = { id: e.pointerId, x: e.clientX, y: e.clientY, t: setTimeout(() => {
       const lp = TOUCH.lp; if (!lp) return; TOUCH.lp = null; lp.done = true; TOUCH.lpDone = e.pointerId;
       if (navigator.vibrate) try { navigator.vibrate(10); } catch (_) { }
+      if (TOUCH.defer && TOUCH.defer.id === lp.id) { TOUCH.defer = null; fire('pointerdown', lp.x, lp.y, 0); }
       fire('pointerup', lp.x, lp.y, 0);                                  // 押している操作をいったん終える(その場のクリック扱い)
       if (!wasBusy) {   // この長押しで始まった操作(線の始点、つかんだ点など)は取り消してからメニュー
         if (FDB.on) fdbCancel();
@@ -12558,6 +12565,7 @@ for (const t of ['pointerdown', 'pointermove', 'pointerup', 'click', 'dblclick']
     const p = TOUCH.pts.get(e.pointerId); if (!p) return;
     if (TOUCH.lp && TOUCH.lp.id === e.pointerId && Math.hypot(e.clientX - TOUCH.lp.x, e.clientY - TOUCH.lp.y) > 10) clearLP();
     p.x = e.clientX; p.y = e.clientY;
+    if (TOUCH.defer && TOUCH.defer.id === e.pointerId && !TOUCH.gest) { swallow(e); fire('pointermove', e.clientX, e.clientY, 0); return; }
     if (TOUCH.gest) {
       swallow(e); if (TOUCH.pts.size < 2) return;
       const [a, b] = [...TOUCH.pts.values()], d = Math.hypot(a.x - b.x, a.y - b.y) || 1, cx = (a.x + b.x) / 2, cy = (a.y + b.y) / 2;
@@ -12572,6 +12580,11 @@ for (const t of ['pointerdown', 'pointermove', 'pointerup', 'click', 'dblclick']
     const p = TOUCH.pts.get(e.pointerId); TOUCH.pts.delete(e.pointerId);
     if (TOUCH.lp && TOUCH.lp.id === e.pointerId) clearLP();
     if (TOUCH.gest) { swallow(e); if (!TOUCH.pts.size) { TOUCH.gest = null; if (typeof noteView === 'function') noteView(); } return; }
+    if (TOUCH.defer && TOUCH.defer.id === e.pointerId) {   // 1本指のまま離した: ここでクリック
+      TOUCH.defer = null; swallow(e);
+      if (e.type === 'pointerup') { fire('pointermove', e.clientX, e.clientY, 0); fire('pointerdown', e.clientX, e.clientY, 0); fire('pointerup', e.clientX, e.clientY, 0); }
+      else return;
+    }
     if (TOUCH.lpDone === e.pointerId) { TOUCH.lpDone = null; TOUCH.lastTap = null; TOUCH.noClick = performance.now(); swallow(e); return; }    // 長押しで操作は終えてあるので、指を離しても何もしない
     // 2回タップ → ダブルクリック
     if (e.type === 'pointerup' && p && Math.hypot(e.clientX - p.sx, e.clientY - p.sy) < 12 && performance.now() - p.t < 350) {

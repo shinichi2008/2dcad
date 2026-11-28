@@ -11909,10 +11909,21 @@ ACT.vwxOut = () => {
   const sk = Object.entries(x.skipped).map(([k, n]) => `${k}×${n}`).join('、');
   setHint(`Vectorworks 交換ファイルを書き出しました(${x.objects.length} 図形)。Vectorworks で「Vectorworks交換_取り込み.py」を実行して読み込んでください${sk ? '。渡せなかった図形: ' + sk : ''}`);
 };
+/* 交換ファイルを文字にする(Vectorworks から取り出した .d2vw.gz は圧縮されているので戻す) */
+async function readD2VWText(f) {
+  const buf = new Uint8Array(await f.arrayBuffer());
+  if (buf[0] === 0x1f && buf[1] === 0x8b) {
+    if (typeof DecompressionStream !== 'function') throw new Error('このブラウザは圧縮ファイルに対応していません。ブラウザ(iPad は iPadOS)を新しくしてください');
+    const st = new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'));
+    return await new Response(st).text();
+  }
+  return new TextDecoder('utf-8').decode(buf);
+}
 ACT.vwxIn = async () => {
-  const f = await pickFile('.json'); if (!f) return;
+  const f = await pickFile('.gz,.json,.d2vw'); if (!f) return;
   try {
-    const { doc: d, skipped } = importD2VW(JSON.parse(await f.text()));
+    setHint(`「${f.name}」を読み込んでいます…`);
+    const { doc: d, skipped } = importD2VW(JSON.parse(await readD2VWText(f)));
     if (doc.objects.length && !confirm('今の図面を閉じて、Vectorworks の図面を開きますか?(保存していない内容は消えます)')) return;
     loadDocObject(d);
     const sk = Object.entries(skipped).map(([k, n]) => `${k}×${n}`).join('、');
@@ -11922,7 +11933,7 @@ ACT.vwxIn = async () => {
 {
   const f = MENUS.find(m => m[0] === 'ファイル'); const items = f && f[1];
   const add = (name, it) => { const m = items && items.find(x => Array.isArray(x) && x[0] === name && Array.isArray(x[1])); if (m) m[1].unshift(it, '-'); };
-  add('取り込む', ['Vectorworks 交換ファイル取り込み…(.d2vw.json)', 'vwxIn']);
+  add('取り込む', ['Vectorworks 交換ファイル取り込み…(.d2vw.gz)', 'vwxIn']);
   add('取り出す', ['Vectorworks 交換ファイル取り出し…(.d2vw.json)', 'vwxOut']);
 }
 
@@ -12806,6 +12817,115 @@ function fvSelSig(sel) {
     if (c && c.ref === ref) return c.val;
     const val = _vpp(vp); VPPC.set(vp, { ref, val }); return val;
   };
+}
+/* ===================== スマートカーソル(VW 風): 吸着した点の種類でカーソルの形と表示を変える ===================== */
+{
+  // 吸着の種類 → 印の形
+  const kindOf = type => {
+    const t = String(type || '');
+    if (/拘束|延長|水平位置|垂直位置/.test(t)) return 'guide';
+    if (/交点/.test(t)) return 'int';
+    if (/中点|辺の中点/.test(t)) return 'mid';
+    if (/中心/.test(t)) return 'cen';
+    if (/接/.test(t)) return 'tan';
+    if (/垂/.test(t)) return 'perp';
+    if (/四分/.test(t)) return 'quad';
+    if (/グリッド/.test(t)) return 'grid';
+    if (/辺上|図形上|線上|上$/.test(t)) return 'edge';
+    if (/分割/.test(t)) return 'div';
+    return 'end';   // 端点・頂点・始点・角 など
+  };
+  const SC = '#0a6cff', INK = '#111';
+  const glyph = (c, k, x, y) => {
+    c.save(); c.strokeStyle = SC; c.fillStyle = SC; c.lineWidth = 1.6; c.setLineDash([]);
+    c.beginPath();
+    switch (k) {
+      case 'end': c.rect(x - 5, y - 5, 10, 10); c.stroke(); break;
+      case 'mid': c.moveTo(x, y - 6); c.lineTo(x + 6, y + 5); c.lineTo(x - 6, y + 5); c.closePath(); c.stroke(); break;
+      case 'cen': c.arc(x, y, 6, 0, Math.PI * 2); c.stroke(); c.beginPath(); c.moveTo(x - 3, y); c.lineTo(x + 3, y); c.moveTo(x, y - 3); c.lineTo(x, y + 3); c.stroke(); break;
+      case 'int': c.moveTo(x - 6, y - 6); c.lineTo(x + 6, y + 6); c.moveTo(x + 6, y - 6); c.lineTo(x - 6, y + 6); c.stroke(); break;
+      case 'tan': c.arc(x, y + 3, 5, 0, Math.PI * 2); c.stroke(); c.beginPath(); c.moveTo(x - 8, y - 2); c.lineTo(x + 8, y - 2); c.stroke(); break;
+      case 'perp': c.moveTo(x - 6, y + 6); c.lineTo(x + 6, y + 6); c.moveTo(x - 6, y + 6); c.lineTo(x - 6, y - 6); c.moveTo(x - 6, y + 1); c.lineTo(x - 1, y + 1); c.lineTo(x - 1, y + 6); c.stroke(); break;
+      case 'quad': c.arc(x, y, 6, 0, Math.PI * 2); c.stroke(); c.fillRect(x - 2, y - 8, 4, 4); break;
+      case 'grid': c.moveTo(x - 7, y); c.lineTo(x + 7, y); c.moveTo(x, y - 7); c.lineTo(x, y + 7); c.stroke(); c.strokeRect(x - 3.5, y - 3.5, 7, 7); break;
+      case 'edge': c.moveTo(x - 6, y); c.lineTo(x, y - 6); c.lineTo(x + 6, y); c.lineTo(x, y + 6); c.closePath(); c.stroke(); break;
+      case 'div': c.rect(x - 5, y - 5, 10, 10); c.stroke(); c.beginPath(); c.moveTo(x - 5, y); c.lineTo(x + 5, y); c.stroke(); break;
+      case 'guide': c.setLineDash([3, 2]); c.moveTo(x - 9, y + 9); c.lineTo(x + 9, y - 9); c.stroke(); c.setLineDash([]); c.beginPath(); c.arc(x, y, 2.5, 0, Math.PI * 2); c.fill(); break;
+    }
+    c.restore();
+  };
+  // カーソル本体(吸着したときは、その点にカーソルが移ったように描く)
+  const cross = (c, x, y) => {
+    c.save(); c.setLineDash([]); c.lineCap = 'butt';
+    const arm = (w, col) => { c.strokeStyle = col; c.lineWidth = w; c.beginPath(); c.moveTo(x - 13, y); c.lineTo(x - 3, y); c.moveTo(x + 3, y); c.lineTo(x + 13, y); c.moveTo(x, y - 13); c.lineTo(x, y - 3); c.moveTo(x, y + 3); c.lineTo(x, y + 13); c.stroke(); };
+    arm(3, 'rgba(255,255,255,.9)'); arm(1.2, INK);
+    c.restore();
+  };
+  const label = (c, text, x, y) => {
+    c.save(); c.font = `11px ${FONT}`; c.textBaseline = 'middle'; c.textAlign = 'left';
+    const w = c.measureText(text).width + 10, h = 17, lx = Math.min(x + 14, S.W - w - 4), ly = Math.max(4, y - 26);
+    c.fillStyle = 'rgba(255,255,236,.96)'; c.strokeStyle = 'rgba(0,0,0,.28)'; c.lineWidth = 1;
+    c.beginPath(); if (c.roundRect) c.roundRect(lx, ly, w, h, 3); else c.rect(lx, ly, w, h); c.fill(); c.stroke();
+    c.fillStyle = '#222'; c.fillText(text, lx + 5, ly + h / 2 + 0.5);
+    c.restore();
+  };
+  const noCursorTool = () => ['pan', 'zoom'].includes(S.tool);
+  // 選択・変形ツールは、つかんで動かしている間だけ(何もしていないときは矢印・移動・両矢印のカーソル)
+  const idleSel = () => (S.tool === 'select' || S.tool === 'reshape') && !(TOOLS[S.tool].st && TOOLS[S.tool].st.mode) && !FDB.on;
+  const showSmart = () => !!(S.snapHit && S.snapHit.p && S.hoverCv && !noCursorTool() && !S.pan && !idleSel());
+
+  const _df = drawFrame;
+  drawFrame = function () {
+    const hit = S.snapHit, smart = showSmart();
+    if (smart) S.snapHit = null;   // 元の四角+文字の代わりに、下で描く
+    try { return _df.apply(this, arguments); }
+    finally {
+      if (smart) {
+        S.snapHit = hit;
+        const c = ctx; c.setTransform(dpr, 0, 0, dpr, 0, 0);
+        const s = w2s(hit.p), k = kindOf(hit.type);
+        if (hit.line && S.base) { const b = w2s(S.base); c.save(); c.strokeStyle = 'rgba(10,108,255,.55)'; c.lineWidth = 1; c.setLineDash([5, 4]); c.beginPath(); c.moveTo(b[0], b[1]); c.lineTo(s[0], s[1]); c.stroke(); c.restore(); }
+        if (!TOUCH.on) cross(c, s[0], s[1]);
+        glyph(c, k, s[0], s[1]);
+        if (hit.type) label(c, String(hit.type), s[0], s[1]);
+      }
+    }
+  };
+
+  // マウスのカーソル: 吸着したときは消して上の絵を出す。選択ツールでは掴める所で形を変える
+  const sel = () => TOOLS.select;
+  const pick = () => {
+    if (S.pan || S.space) return S.pan ? 'grabbing' : 'grab';
+    if (showSmart()) return 'none';
+    if (S.tool === 'select' || S.tool === 'reshape') {
+      const t = TOOLS[S.tool];
+      if (t.st && t.st.mode) return t.st.mode === 'drag' || t.st.mode === 'move' ? 'move' : 'crosshair';
+      if (S.mouseS) {
+        if (S.tool === 'select' && S.sel.size) {                                           // 拡大縮小のハンドル: 両矢印
+          const sb = scaleBox();
+          if (sb) for (const h of scaleHandles(sb)) { const q = w2s(h.p); if (Math.abs(q[0] - S.mouseS[0]) <= 6 && Math.abs(q[1] - S.mouseS[1]) <= 6) return h.ix === 1 ? 'ns-resize' : h.iy === 1 ? 'ew-resize' : (h.ix === h.iy ? 'nesw-resize' : 'nwse-resize'); }
+        }
+        if (S.sel.size && gripAt(S.mouseS[0], S.mouseS[1])) return 'crosshair';            // ハンドルの上: 変形
+        if (S.hover && S.sel.has(S.hover)) return 'move';                                  // 選んでいる図形の上: 移動
+        if (S.hover) return 'pointer';                                                     // 図形の上: クリックで選べる
+      }
+      return 'default';
+    }
+    return null;   // そのツール本来のカーソル
+  };
+  let last = '';
+  const upd = () => {
+    const want = pick();
+    const cur = want === null ? '' : want;
+    if (cur === last) return; last = cur;
+    if (want === null) setCursor(); else cv.style.cursor = want;
+  };
+  cv.addEventListener('pointerenter', () => { S.hoverCv = true; });
+  cv.addEventListener('pointerleave', () => { S.hoverCv = false; last = ''; setCursor(); requestDraw(); });
+  cv.addEventListener('pointermove', e => { S.hoverCv = true; S.mouseS = [e.offsetX, e.offsetY]; upd(); });
+  cv.addEventListener('pointerup', () => setTimeout(upd, 0));
+  document.addEventListener('keyup', () => { last = ''; upd(); });
+  const _st = setTool; setTool = function () { const r = _st.apply(this, arguments); last = ''; return r; };
 }
 
 </script>

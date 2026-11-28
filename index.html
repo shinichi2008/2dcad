@@ -11882,7 +11882,11 @@ function importD2VW(x) {
       case 'arc': return Object.assign(b, { t: 'arc', cx: o.cx, cy: o.cy, r: o.r, a0: normAng(rad(o.a0)), a1: normAng(rad(o.a1)) });
       case 'ellipse': return Object.assign(b, { t: 'ellipse', cx: o.cx, cy: o.cy, rx: o.rx, ry: o.ry, rot: rad(o.rot || 0) });
       case 'text': return Object.assign(b, { t: 'text', x: o.x, y: o.y, s: String(o.s ?? ''), h: (o.pt > 0 ? o.pt : 10) * PT, rot: rad(o.rot || 0), al: o.al || 'l', va: o.va === 'm' ? 'm' : undefined, vb: o.va === 't' || o.va === 'b' ? o.va : undefined, font: fontKey(o.font), b: !!o.b, i: !!o.i });
-      case 'dim': return Object.assign(b, { t: 'dim', x1: o.x1, y1: o.y1, x2: o.x2, y2: o.y2, px: o.px, py: o.py, mode: o.mode || 'aligned', h: (o.pt > 0 ? o.pt : 7) * PT });
+      case 'dim': {
+        let px = o.px, py = o.py; const L = Math.hypot(o.x2 - o.x1, o.y2 - o.y1), D = Math.hypot(px - o.x1, py - o.y1);
+        if (!(isFinite(px) && isFinite(py)) || (D > 1e6 && D > L * 100)) { px = (o.x1 + o.x2) / 2; py = (o.y1 + o.y2) / 2; }   // 古いスクリプトで寸法線の位置が遠くへ飛んだもの
+        return Object.assign(b, { t: 'dim', x1: o.x1, y1: o.y1, x2: o.x2, y2: o.y2, px, py, mode: o.mode || 'aligned', h: (o.pt > 0 ? o.pt : 7) * PT });
+      }
       case 'wall': return Object.assign(b, { t: 'wall', x1: o.x1, y1: o.y1, x2: o.x2, y2: o.y2, th: o.th > 0 ? o.th : 120 });
       case 'group': { const objs = (o.objs || []).map(ch => conv(ch, layer)).filter(Boolean); if (objs.length) return Object.assign(b, { t: 'group', objs }); break; }
       case 'vport': {

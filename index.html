@@ -552,6 +552,7 @@ function activeDesignScale() {
 function objScale(o) { const l = layerOf(o); if (!l) return 50; return l.type === 'sheet' ? 1 : (l.scale || 50); }
 function gridStep() { return isSheetMode() ? 10 : doc.grid; }
 function paperSize(sh) { let [w, h] = PAPERS[sh.paper] || PAPERS.A3; if (sh.orient === 'P') [w, h] = [h, w]; return [w, h]; }
+function paperLbl(s) { return s.cw > 0 ? `${Math.round(s.cw)}×${Math.round(s.ch)}` : `${s.paper}${s.orient === 'P' ? '縦' : '横'}`; }
 function sheetLabel(s) { return (s.num ? s.num + ' ' : '') + s.name; }
 function migrateDoc(d) {
   const sc = d.scale > 0 ? d.scale : 50;
@@ -2386,7 +2387,7 @@ function updateToolOpts() {
   $('stTool').textContent = `${nm} ツール${kl ? '   ' + kl : ''}${md ? '   ' + md + ' モード' : ''}`;
   const L = activeLayerObj(), C = doc.classes.find(c => c.id === doc.activeClass);
   $('activeInfo').textContent = L && L.type === 'sheet'
-    ? `シート ${sheetLabel(L)}(${L.paper}${L.orient === 'P' ? '縦' : '横'}・用紙mm) / ${C ? C.name : '-'}`
+    ? `シート ${sheetLabel(L)}(${paperLbl(L)}・用紙mm) / ${C ? C.name : '-'}`
     : `${L ? L.name : '-'}(1:${L ? fmt(L.scale, 2) : '-'}) / ${C ? C.name : '-'}`;
 }
 /* ----- メニューバー ----- */
@@ -2447,7 +2448,7 @@ function buildViewbar() {
 function refreshViewbar() {
   const ls = $('vbLayer');
   ls.innerHTML = `<optgroup label="デザインレイヤ">${doc.layers.map(l => `<option value="${l.id}">${esc(l.name)}  (1:${fmt(l.scale, 2)})</option>`).join('')}</optgroup>` +
-    (doc.sheets.length ? `<optgroup label="シートレイヤ">${doc.sheets.map(s => `<option value="${s.id}">${esc(sheetLabel(s))}  [${s.paper}${s.orient === 'P' ? '縦' : '横'}]</option>`).join('')}</optgroup>` : '');
+    (doc.sheets.length ? `<optgroup label="シートレイヤ">${doc.sheets.map(s => `<option value="${s.id}">${esc(sheetLabel(s))}  [${paperLbl(s)}]</option>`).join('')}</optgroup>` : '');
   ls.value = doc.activeLayer;
   const cs = $('vbClass'); cs.innerHTML = doc.classes.map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join(''); cs.value = doc.activeClass;
   const L = activeLayerObj(); $('scaleBtn').textContent = L.type === 'sheet' ? '1:1' : '1:' + fmt(L.scale, 2);
@@ -2687,7 +2688,7 @@ function renderNav() {
     foot = [['add', '新規…'], ['ren', '編集…'], ['dup', '複製'], ['del', '削除'], ['up', '▲'], ['down', '▼'], ['lock', 'ロック']];
   } else if (tab === 'sheet') {
     $('navHead').innerHTML = head('用紙', '#', false);
-    doc.sheets.forEach((s, i) => { if (!m(sheetLabel(s))) return; const a = s.id === doc.activeLayer; body += `<div class="nrow ${a ? 'active' : ''}" data-id="${s.id}"><span class="c on">${a ? '✓' : ''}</span>${blank}<span class="nm">${s.lock ? '🔒 ' : ''}${esc(sheetLabel(s))}</span><span class="ex">${s.paper}${s.orient === 'P' ? '縦' : '横'}</span><span class="num">${i + 1}</span></div>`; });
+    doc.sheets.forEach((s, i) => { if (!m(sheetLabel(s))) return; const a = s.id === doc.activeLayer; body += `<div class="nrow ${a ? 'active' : ''}" data-id="${s.id}"><span class="c on">${a ? '✓' : ''}</span>${blank}<span class="nm">${s.lock ? '🔒 ' : ''}${esc(sheetLabel(s))}</span><span class="ex">${paperLbl(s)}</span><span class="num">${i + 1}</span></div>`; });
     if (!doc.sheets.length) body = '<div class="mini" style="padding:8px">シートレイヤはまだありません。「新規…」で用紙を作り、「建築 &gt; ビューポートを作成」でデザインレイヤを配置します。</div>';
     foot = [['add', '新規…'], ['ren', '編集…'], ['dup', '複製'], ['del', '削除'], ['up', '▲'], ['down', '▼'], ['vp', 'ビューポート作成…']];
   } else if (tab === 'cls') {
@@ -7502,9 +7503,6 @@ drawVport = function (c, vp, mode) {
   } finally { S.view = sv; c.restore(); }
   if (S.exporting) return;
   c.strokeStyle = '#9aa4b2'; c.lineWidth = 1; c.setLineDash([4, 3]); pathPoly(c, q, true); c.stroke(); c.setLineDash([]);
-  c.font = `11px ${FONT}`; c.fillStyle = '#7a8594'; c.textAlign = 'left'; c.textBaseline = 'top';
-  const ov = Object.keys(vp.clsOv || {}).length, hid = Object.keys(vp.clsVis || {}).length;
-  c.fillText(`ビューポート 1/${fmt(k, 2)}${hid || ov ? '  (クラス設定あり)' : ''}`, a[0] + 2, b[1] + 3);
 };
 /* 書き出し(DXF・JWW): ビューポートの設定を反映した属性を図形に持たせる */
 exportItems = function () {
@@ -7993,7 +7991,7 @@ ACT.pdfout = async function () {
   if (isSheetMode()) {
     const sh = activeLayerObj(), many = doc.sheets.length > 1;
     const v = await showModal('PDF を書き出す', `<div style="width:360px"><fieldset class="svg"><legend>書き出すシートレイヤ</legend>
-      <label class="blk"><input type="radio" name="pf_w" value="cur" checked> 今のシート「${esc(sheetLabel(sh))}」(${sh.paper}${sh.orient === 'P' ? '縦' : '横'})</label>
+      <label class="blk"><input type="radio" name="pf_w" value="cur" checked> 今のシート「${esc(sheetLabel(sh))}」(${paperLbl(sh)})</label>
       <label class="blk"><input type="radio" name="pf_w" value="all" ${many ? '' : 'disabled'}> すべてのシートレイヤ(${doc.sheets.length} ページ)</label></fieldset>
       <p class="mini">ビューポートはそれぞれの縮尺・クラスの設定・プロパティで書き出します。文字は日本語フォント(ゴシック/明朝)で、線はベクターのまま出ます。</p></div>`, [['キャンセル', null], ['書き出す', 'ok', true]])
       .then(r => r && document.querySelector('input[name=pf_w]:checked').value);
@@ -10692,7 +10690,7 @@ ACT.organizer = async function (tab0) {
     let head = [], rows = [];
     if (tab === 'cls') { head = ['表示設定', '', 'クラス名', '面の属性', '線の属性', '線の太さ', '線種', '不透明度']; rows = doc.classes.map(c => [c.id, [visIc(c.vis ?? 1), c.id === doc.activeClass ? '✓' : '', esc(c.name), sw(c.fill), sw(c.pen), fmt(c.lw ?? 0.18, 2), esc(ltName(c.ltype || 'solid')), `${c.pop ?? 100}%/${c.fop ?? 100}%`]]); }
     else if (tab === 'lay') { head = ['表示設定', '', 'デザインレイヤ名', '#', '縮尺', '図形の数']; rows = doc.layers.map((l, i) => [l.id, [visIc(l.vis ?? 1), l.id === doc.activeLayer ? '✓' : '', esc(l.name), i + 1, `1:${fmt(l.scale || 1, 2)}`, doc.objects.filter(o => o.layer === l.id).length]]); }
-    else if (tab === 'sheet') { head = ['', 'シートレイヤ番号', 'シートレイヤ名', '用紙', 'ビューポート']; rows = doc.sheets.map(s => [s.id, [s.id === doc.activeLayer ? '✓' : '', esc(s.num || ''), esc(s.name), `${s.paper || ''}${s.orient === 'P' ? '縦' : '横'}`, doc.objects.filter(o => o.t === 'vport' && o.layer === s.id).length]]); }
+    else if (tab === 'sheet') { head = ['', 'シートレイヤ番号', 'シートレイヤ名', '用紙', 'ビューポート']; rows = doc.sheets.map(s => [s.id, [s.id === doc.activeLayer ? '✓' : '', esc(s.num || ''), esc(s.name), paperLbl(s), doc.objects.filter(o => o.t === 'vport' && o.layer === s.id).length]]); }
     else if (tab === 'vp') { head = ['ビューポート名', 'シートレイヤ', '縮尺', '表示するレイヤ']; rows = doc.objects.filter(o => o.t === 'vport').map(v => [v.id, [esc(v.name || '(名前なし)'), esc((findLayer(v.layer) && sheetLabel(findLayer(v.layer))) || ''), `1:${fmt(v.scale, 2)}`, esc((v.layers || []).map(id => (findLayer(id) || {}).name).filter(Boolean).join('、'))]]); }
     else { head = ['登録ビュー名', '保存されている内容']; rows = (doc.views || []).map(v => [v.id, [esc(v.name), esc(v.layer ? ((findLayer(v.layer) || {}).name || '') : '')]]); }
     if (!rows.some(r => r[0] === sel)) sel = rows[0] ? rows[0][0] : null;
@@ -11243,9 +11241,6 @@ drawVport = function (c, vp, mode) {
   } finally { S.view = sv; c.restore(); }
   if (S.exporting) return;
   c.strokeStyle = '#9aa4b2'; c.lineWidth = 1; c.setLineDash([4, 3]); pathPoly(c, q, true); c.stroke(); c.setLineDash([]);
-  const tl = w2s(q[3]); c.font = `11px ${FONT}`; c.fillStyle = '#7a8594'; c.textAlign = 'left'; c.textBaseline = 'top';
-  const ov = Object.keys(vp.clsOv || {}).length, hid = Object.keys(vp.clsVis || {}).length;
-  c.fillText(`ビューポート 1/${fmt(k, 2)}${vp.rot ? `  ${fmt(vp.rot, 2)}°` : ''}${hid || ov ? '  (クラス設定あり)' : ''}`, tl[0] + 2, tl[1] + 3);
 };
 /* 回した枠の切り抜き範囲を変える(角・辺の中点のグリップ) */
 {
@@ -11855,7 +11850,13 @@ function importD2VW(x) {
   for (const l of x.layers || []) { const L = { id: uid(), type: 'design', name: l.name, vis: l.vis ?? 1, lock: false, scale: l.scale > 0 ? l.scale : 50 }; d.layers.push(L); lays.set(l.name, L); }
   const paperKey = (w, h) => { for (const [k, [a, b]] of Object.entries(PAPERS)) { if (Math.abs(a - w) < 2 && Math.abs(b - h) < 2) return [k, 'L']; if (Math.abs(b - w) < 2 && Math.abs(a - h) < 2) return [k, 'P']; } return ['A3', w >= h ? 'L' : 'P']; };
   const shs = new Map();
-  for (const s of x.sheets || []) { const [paper, orient] = paperKey(...(s.paper || [420, 297])); const S2 = { id: uid(), type: 'sheet', vis: s.vis ?? 1, lock: false, num: s.title ? s.name : '', name: s.title || s.name, paper, orient, frame: false }; d.sheets.push(S2); shs.set(s.name, S2); }
+  for (const s of x.sheets || []) {
+    const [pw, ph] = s.paper || [420, 297], [paper, orient] = paperKey(pw, ph);
+    const S2 = { id: uid(), type: 'sheet', vis: s.vis ?? 1, lock: false, num: s.title ? s.name : '', name: s.title || s.name, paper, orient, frame: false };
+    const [kw, kh] = (() => { let [a, b] = PAPERS[paper]; return orient === 'P' ? [b, a] : [a, b]; })();
+    if (pw > 0 && ph > 0 && (Math.abs(kw - pw) >= 2 || Math.abs(kh - ph) >= 2)) { S2.cw = +pw.toFixed(3); S2.ch = +ph.toFixed(3); S2.orient = pw < ph ? 'P' : 'L'; }   // 規格外の用紙はそのままの大きさで
+    d.sheets.push(S2); shs.set(s.name, S2);
+  }
   const layerOf = o => { if (o.sheet !== undefined) { let s = shs.get(o.sheet); if (!s) { s = { id: uid(), type: 'sheet', vis: 1, lock: false, num: o.sheet, name: o.sheet, paper: 'A3', orient: 'L', frame: false }; d.sheets.push(s); shs.set(o.sheet, s); } return s.id; } let l = lays.get(o.layer); if (!l) { l = { id: uid(), type: 'design', name: o.layer || 'レイヤ-1', vis: 1, lock: false, scale: 50 }; d.layers.push(l); lays.set(l.name, l); } return l.id; };
   const fontKey = n => {
     if (!n) return 'gothic'; const f = FONT_LIST.find(z => z[1] === n || z[3] === n); if (f) return f[0];
@@ -11892,7 +11893,8 @@ function importD2VW(x) {
   };
   for (const o of x.objects) { const r = conv(o, layerOf(o)); if (r) d.objects.push(r); }
   if (!d.layers.length) d.layers.push({ id: uid(), type: 'design', name: 'レイヤ-1', vis: 1, lock: false, scale: 50 });
-  d.activeLayer = d.layers[0].id; d.activeClass = byCls.get('一般').id;
+  const act = x.active && (lays.get(x.active) || shs.get(x.active));   // Vectorworks で開いていたレイヤを開く
+  d.activeLayer = act ? act.id : (d.layers.find(l => l.vis) || d.layers[0]).id; d.activeClass = byCls.get('一般').id;
   return { doc: d, skipped };
 }
 ACT.vwxOut = () => {
@@ -12688,6 +12690,105 @@ body.numPad #numPad{display:grid}
   h.addEventListener('pointerdown', e => { const r = pad.getBoundingClientRect(); D = { dx: e.clientX - r.left, dy: e.clientY - r.top }; h.setPointerCapture(e.pointerId); });
   h.addEventListener('pointermove', e => { if (!D) return; pad.style.left = Math.max(0, Math.min(innerWidth - pad.offsetWidth, e.clientX - D.dx)) + 'px'; pad.style.top = Math.max(0, Math.min(innerHeight - pad.offsetHeight, e.clientY - D.dy)) + 'px'; pad.style.right = 'auto'; pad.style.bottom = 'auto'; });
   h.addEventListener('pointerup', () => { D = null; });
+}
+
+/* ===================== 2026-11-27 線の太さ(拡大しても太くならない) / 動作を軽く ===================== */
+
+/* ---------- 線の太さ: VW と同じく、画面の上では拡大率に関係なく同じ太さで描く ----------
+   太さは「実寸(100%)で見たときの太さ」で固定。ビュー > 線の太さを拡大縮小 を入れると、これまでどおり拡大に合わせて太くなる。
+   印刷・PDF などの書き出しは、いつも用紙の上の正しい太さ */
+S.zoomLW = (() => { try { return localStorage.getItem('draft2d.zoomLW') === '1'; } catch (e) { return false; } })();
+{
+  const _lw = lwPx;
+  lwPx = function (lw, sc) {
+    if (S.exporting || S.zoomLW || !S.showLW || S._lwReal) return _lw.apply(this, arguments);
+    return Math.max(0.7, lw * PXMM);
+  };
+  ACT.tgZoomLW = () => {
+    S.zoomLW = !S.zoomLW; try { localStorage.setItem('draft2d.zoomLW', S.zoomLW ? '1' : '0'); } catch (e) { }
+    S.dirty = true; requestDraw();
+    setHint(S.zoomLW ? '拡大すると線も太く表示します' : '拡大しても線の太さは変わりません(実寸で見たときの太さ)');
+  };
+  const add = items => { if (!items.some(it => Array.isArray(it) && it[1] === 'tgZoomLW')) { const i = items.findIndex(it => Array.isArray(it) && it[1] === 'tgThin'); const it = ['線の太さを拡大縮小', 'tgZoomLW', '', () => S.zoomLW]; if (i >= 0) items.splice(i + 1, 0, it); else items.push(it); } };
+  const walk = items => { for (const it of items) if (Array.isArray(it) && Array.isArray(it[1])) { if (it[1].some(x => Array.isArray(x) && x[1] === 'tgThin')) add(it[1]); walk(it[1]); } };
+  const V0 = MENUS.find(m => m[0] === 'ビュー'); if (V0) { if (V0[1].some(x => Array.isArray(x) && x[1] === 'tgThin')) add(V0[1]); walk(V0[1]); }
+  // 線種・ハッチングの見本は実寸の比率で描く(見本の中では拡大縮小する)
+  for (const fn of ['hatchThumb']) if (typeof window[fn] === 'function') { const f = window[fn]; window[fn] = function () { S._lwReal = true; try { return f.apply(this, arguments); } finally { S._lwReal = false; } }; }
+}
+
+/* ---------- 動作を軽く ---------- */
+const FV = { cv: null, t: 0, timer: null, tmp: document.createElement('canvas'), selSig: '', selIn: false };
+/* (1) 画面の移動・拡大縮小のあいだは、描いてある絵をそのまま動かして見せ、止まったらきちんと描き直す */
+function fvMoved() {
+  FV.t = performance.now(); clearTimeout(FV.timer);
+  FV.timer = setTimeout(() => { FV.t = 0; S.dirty = true; requestDraw(); }, 170);
+}
+{
+  const _za = zoomAt; zoomAt = function () { const r = _za.apply(this, arguments); fvMoved(); return r; };
+  cv.addEventListener('pointermove', () => { if (S.pan) fvMoved(); }, true);
+  cv.addEventListener('wheel', () => fvMoved(), { capture: true, passive: true });
+}
+function fvBlit() {
+  const c = FV.cv, v = S.view, k = v.z / c.z;
+  if (!isFinite(k) || k <= 0) return false;
+  const W = cache.width, H = cache.height, t = FV.tmp;
+  if (t.width !== W || t.height !== H) { t.width = W; t.height = H; }
+  const g = t.getContext('2d'); g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, W, H); g.drawImage(cache, 0, 0);
+  let bg = '#f8f8f1';
+  try { const d = cctx.getImageData(1, 1, 1, 1).data; bg = `rgb(${d[0]},${d[1]},${d[2]})`; } catch (e) { }
+  cctx.setTransform(1, 0, 0, 1, 0, 0); cctx.fillStyle = bg; cctx.fillRect(0, 0, W, H);
+  cctx.imageSmoothingEnabled = true;
+  cctx.drawImage(t, (v.tx - c.tx * k) * dpr, (v.ty - c.ty * k) * dpr, W * k, H * k);
+  FV.cv = { z: v.z, tx: v.tx, ty: v.ty };
+  return true;
+}
+/* (2) たくさん選んでいるとき(300個より多い)は、選択の色を描いた絵も取っておき、マウスを動かすたびに描き直さない */
+const FV_SELMAX = 300;
+function fvSelSig(sel) {
+  sel = sel || S.sel;
+  if (sel.size <= FV_SELMAX) return '';
+  let h = sel.size;
+  for (const id of sel) { for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) | 0; }
+  return sel.size + ':' + h + ':' + S.tool;
+}
+{
+  const _rs = renderStatic;
+  renderStatic = function () {
+    const r = _rs.apply(this, arguments);
+    FV.cv = { z: S.view.z, tx: S.view.tx, ty: S.view.ty };
+    const sel = FV.realSel || S.sel;
+    FV.selSig = fvSelSig(sel);
+    if (FV.selSig) {
+      cctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      for (const id of sel) { const o = byId.get(id); if (o && visState(o)) { drawObj(cctx, o, 'sel'); drawObj(cctx, o, 'sel2'); } }
+    }
+    return r;
+  };
+  const _df = drawFrame;
+  drawFrame = function () {
+    // 移動・拡大縮小の途中: 絵を動かすだけ(止まると描き直す)
+    if (S.dirty && FV.t && FV.cv && performance.now() - FV.t < 400 && fvBlit()) S.dirty = false;
+    // たくさん選んでいる: 選択の色は取っておいた絵に入っている
+    const busySel = TOOLS.select && TOOLS.select.st;
+    const sig = fvSelSig();
+    if (sig && !busySel) {
+      if (sig !== FV.selSig && !FV.t) S.dirty = true;
+      const keep = S.sel; FV.realSel = keep; S.sel = new Set();
+      try { return _df.apply(this, arguments); } finally { S.sel = keep; FV.realSel = null; }
+    }
+    if (!sig && FV.selSig && !FV.t) S.dirty = true;   // 選択が減った: 取っておいた選択の色を消す
+    return _df.apply(this, arguments);
+  };
+}
+/* ビューポートの設定は図形ごとに何度も読まれるので、設定が変わるまで使い回す */
+{
+  const _vpp = vpProps, VPPC = new WeakMap(), NOVPP = {};
+  vpProps = function (vp) {
+    if (!vp) return _vpp(vp);
+    const ref = vp.vpp || NOVPP, c = VPPC.get(vp);
+    if (c && c.ref === ref) return c.val;
+    const val = _vpp(vp); VPPC.set(vp, { ref, val }); return val;
+  };
 }
 
 </script>

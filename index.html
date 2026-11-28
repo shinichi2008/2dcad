@@ -12748,8 +12748,37 @@ S.zoomLW = (() => { try { return localStorage.getItem('draft2d.zoomLW') === '1';
 const FV = { cv: null, t: 0, timer: null, tmp: document.createElement('canvas'), selSig: '', selIn: false };
 /* (1) 画面の移動・拡大縮小のあいだは、描いてある絵をそのまま動かして見せ、止まったらきちんと描き直す */
 function fvMoved() {
-  FV.t = performance.now(); clearTimeout(FV.timer);
-  FV.timer = setTimeout(() => { FV.t = 0; S.dirty = true; requestDraw(); }, 170);
+  FV.t = performance.now(); clearTimeout(FV.timer); clearTimeout(FV.wTimer);
+  FV.timer = setTimeout(() => { FV.t = 0; S.dirty = true; requestDraw(); fvWideLater(); }, 170);
+}
+/* 止まってしばらくしたら、画面の3倍の範囲を粗く描いて取っておく(次に動かしたとき、見えてくる所に使う) */
+const FV_WK = 3;
+function fvWideLater() {
+  clearTimeout(FV.wTimer);
+  if (!(FV.rsMs > 14)) return;   // 軽い図面は動かしながら毎回描けるので不要
+  FV.wTimer = setTimeout(() => {
+    if (FV.t || S.dirty || !FV.cv) return;
+    const W = cache.width, H = cache.height, keep = FV.tmp;
+    if (keep.width !== W || keep.height !== H) { keep.width = W; keep.height = H; }
+    const g = keep.getContext('2d'); g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, W, H); g.drawImage(cache, 0, 0);
+    const v = S.view, sv = { z: v.z, tx: v.tx, ty: v.ty }, cv0 = FV.cv, sig = FV.selSig;
+    const cx = S.W / 2, cy = S.H / 2, z = v.z / FV_WK;
+    try {
+      FV.inWide = true;
+      v.z = z; v.tx = cx - (cx - sv.tx) / FV_WK; v.ty = cy - (cy - sv.ty) / FV_WK;
+      renderStatic();
+      const wc = (FV.wide && FV.wide.cv) || document.createElement('canvas');
+      if (wc.width !== W || wc.height !== H) { wc.width = W; wc.height = H; }
+      const wg = wc.getContext('2d'); wg.setTransform(1, 0, 0, 1, 0, 0); wg.clearRect(0, 0, W, H); wg.drawImage(cache, 0, 0);
+      FV.wide = { cv: wc, z: v.z, tx: v.tx, ty: v.ty };
+    } catch (e) { FV.wide = null; }
+    finally {
+      FV.inWide = false;
+      v.z = sv.z; v.tx = sv.tx; v.ty = sv.ty;
+      cctx.setTransform(1, 0, 0, 1, 0, 0); cctx.clearRect(0, 0, W, H); cctx.drawImage(keep, 0, 0);   // 画面の絵は元に戻す(描き直さない)
+      FV.cv = cv0; FV.selSig = sig;
+    }
+  }, 350);
 }
 {
   const _za = zoomAt; zoomAt = function () { const r = _za.apply(this, arguments); fvMoved(); return r; };
@@ -12766,6 +12795,8 @@ function fvBlit() {
   try { const d = cctx.getImageData(1, 1, 1, 1).data; bg = `rgb(${d[0]},${d[1]},${d[2]})`; } catch (e) { }
   cctx.setTransform(1, 0, 0, 1, 0, 0); cctx.fillStyle = bg; cctx.fillRect(0, 0, W, H);
   cctx.imageSmoothingEnabled = true;
+  const w = FV.wide;   // 止まっている間に描いておいた広い範囲の絵で、新しく見えた所を埋める(白くしない)
+  if (w && w.cv.width === W && w.cv.height === H) { const kw = v.z / w.z; cctx.drawImage(w.cv, (v.tx - w.tx * kw) * dpr, (v.ty - w.ty * kw) * dpr, W * kw, H * kw); }
   cctx.drawImage(t, (v.tx - c.tx * k) * dpr, (v.ty - c.ty * k) * dpr, W * k, H * k);
   FV.cv = { z: v.z, tx: v.tx, ty: v.ty };
   return true;
@@ -12782,8 +12813,13 @@ function fvSelSig(sel) {
 {
   const _rs = renderStatic;
   renderStatic = function () {
+    const prev = FV.cv, t0 = performance.now();
     const r = _rs.apply(this, arguments);
+    const ms = performance.now() - t0;
+    FV.rsMs = FV.rsMs == null ? ms : FV.rsMs * 0.6 + ms * 0.4;   // 描き直しにかかる時間(軽い図面は動かしながら毎回きちんと描く)
     FV.cv = { z: S.view.z, tx: S.view.tx, ty: S.view.ty };
+    if (!FV.inWide && prev && prev.z === FV.cv.z && prev.tx === FV.cv.tx && prev.ty === FV.cv.ty) FV.wide = null;   // 図形が変わった: 周りの絵は古い
+    if (!FV.inWide && !FV.t) fvWideLater();
     const sel = FV.realSel || S.sel;
     FV.selSig = fvSelSig(sel);
     if (FV.selSig) {
@@ -12795,7 +12831,7 @@ function fvSelSig(sel) {
   const _df = drawFrame;
   drawFrame = function () {
     // 移動・拡大縮小の途中: 絵を動かすだけ(止まると描き直す)
-    if (S.dirty && FV.t && FV.cv && performance.now() - FV.t < 400 && fvBlit()) S.dirty = false;
+    if (S.dirty && FV.t && FV.cv && FV.rsMs > 14 && performance.now() - FV.t < 400 && fvBlit()) S.dirty = false;
     // たくさん選んでいる: 選択の色は取っておいた絵に入っている
     const busySel = TOOLS.select && TOOLS.select.st;
     const sig = fvSelSig();

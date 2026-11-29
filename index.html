@@ -13313,11 +13313,13 @@ function uhPushUndo(before) {
   const pk = uhPackOf(before); H.undo.push(pk); H.size += pk.b || 0;
   UH.recent = UH.recent.filter(r => r.pk !== pk);   // 記録に入れたら文字列の方は手放す(メモリ節約)
   if (H.undo.length > UH.max) { H.undo.splice(0, H.undo.length - UH.max); H.size = uhBytes(); }
-  if (H.size > UH.cap) {   // 実際に使っている量を数え直して、超えていたら古いものから捨てる
+  const cap = uhHardCap();
+  if (H.size > cap) {   // 実際に使っている量を数え直して、超えていたら古いものから捨てる
     H.size = uhBytes();
-    while (H.undo.length > 1 && H.size > UH.cap) { H.undo.shift(); H.size = uhBytes(); }
+    while (H.undo.length > 1 && H.size > cap) { H.undo.shift(); H.size = uhBytes(); }
   }
 }
+function uhHardCap() { return UH.cap; }   // 圧縮できる環境では undozip1129.js で広げる
 function uhBytes() {
   const seen = new Set(); let n = 0;
   const add = v => { if (v && !seen.has(v)) { seen.add(v); n += v.length; } };
@@ -13343,6 +13345,180 @@ function uhRestore(pk, cur) {
 }
 /* メニューやボタンが古い元に戻す処理を直接持っているので、新しい方に差し替える */
 if (typeof ACT !== 'undefined') { ACT.undo = () => undo(); ACT.redo = () => redo(); }
+/* ==== 取り消し記録: 大きな作業の記録だけ、古くなったら圧縮し、さらにブラウザの保存領域(IndexedDB)へ移す ====
+   ・変更の小さい記録(普通の作図・移動など)は、古くてもそのまま持つ → いつでもすぐ戻せる
+   ・大きな作業(多くの図形を一度に変えた等)の記録は、新しい5回分を過ぎたら裏で圧縮して保存領域へ
+   ・保存領域が使えないとき(ファイルを直接開いたSafari等)は、圧縮だけしてメモリに持つ
+   ・戻すときは先回りして読み出しておくので、待ちが出るのは大きな作業を続けて戻したときだけ */
+const UZ = { big: 1e6, keepRaw: 5, mem: 0, want: 0, busy: false, db: null, dbOk: null, seq: 0, tm: 0, gen: 0, keys: new Set() };
+const uzCanZip = typeof CompressionStream === 'function' && typeof DecompressionStream === 'function' && typeof Response === 'function';
+
+async function uzZip(text) { return await new Response(new Blob([text]).stream().pipeThrough(new CompressionStream('gzip'))).blob(); }
+async function uzUnzip(blob) { return await new Response(blob.stream().pipeThrough(new DecompressionStream('gzip'))).text(); }
+
+function uzDb() {
+  if (UZ.dbOk === false) return Promise.resolve(null);
+  if (UZ.db) return UZ.db;
+  UZ.db = new Promise(res => {
+    try {
+      if (typeof indexedDB === 'undefined') { UZ.dbOk = false; res(null); return; }
+      const rq = indexedDB.open('d2-undo', 1);
+      rq.onupgradeneeded = () => { try { rq.result.createObjectStore('z'); } catch (e) { } };
+      rq.onsuccess = () => {
+        const d = rq.result;
+        try { d.transaction('z', 'readwrite').objectStore('z').clear(); } catch (e) { }   // 前回の残りは消す
+        UZ.dbOk = true; res(d);
+      };
+      rq.onerror = rq.onblocked = () => { UZ.dbOk = false; res(null); };
+    } catch (e) { UZ.dbOk = false; res(null); }
+  });
+  return UZ.db;
+}
+function uzTx(mode, fn) {
+  return uzDb().then(d => new Promise(res => {
+    if (!d) { res(null); return; }
+    try {
+      const tx = d.transaction('z', mode), st = tx.objectStore('z'); let out = null;
+      const r = fn(st); if (r) r.onsuccess = () => { out = r.result; };
+      tx.oncomplete = () => res(out === undefined ? null : (out === null ? true : out));
+      tx.onerror = tx.onabort = () => res(null);
+    } catch (e) { res(null); }
+  }));
+}
+const uzPut = (key, ab) => uzTx('readwrite', st => st.put(ab, key)).then(r => !!r);
+const uzGet = key => uzTx('readonly', st => st.get(key)).then(r => (r && r !== true) ? r : null);
+const uzDel = keys => { if (!keys.length) return; for (const k of keys) UZ.keys.delete(k); uzTx('readwrite', st => { for (const k of keys) st.delete(k); return null; }); };
+
+/* 古い記録の中で、新しい記録・今の状態・やり直し記録のどれにも使われていない文字列を集めて圧縮する。
+   大きな作業をすると図面のほぼ全体が新しくなるので、その「前の状態」がまとめて圧縮の対象になる。
+   小さな作業しかしていなければ集まる量が少ないので、何もしない(=すぐ戻せるまま) */
+async function uzCompressOld() {
+  const end = H.undo.length - UZ.keepRaw; if (end <= 0) return;
+  const R = new Set(), addR = q => { if (!q || typeof q !== 'object') return; for (const v of q.o) if (v) R.add(v); for (const e of q.k) if (e[1]) R.add(e[1]); };
+  for (let i = end; i < H.undo.length; i++) addR(H.undo[i]);
+  for (const q of H.redo) addR(q);
+  if (PS.valid && PS.pk) addR(PS.pk);
+  else if (UH.prevO) { for (const v of UH.prevO.values()) R.add(v); for (const v of UH.prevK.values()) if (v) R.add(v); }
+  const chunks = []; let C = null;
+  const newChunk = () => { C = { vals: [], at: new Map(), users: new Map(), bytes: 0 }; chunks.push(C); };
+  newChunk();
+  for (let i = 0; i < end; i++) {
+    const pk = H.undo[i]; if (!pk || typeof pk !== 'object') continue;
+    const put = (v, kind, j) => {
+      let c = null, n;
+      for (const cc of chunks) if ((n = cc.at.get(v)) !== undefined) { c = cc; break; }
+      if (!c) { c = C; n = c.vals.length; c.vals.push(v); c.at.set(v, n); c.bytes += v.length; }
+      let u = c.users.get(pk); if (!u) { u = { o: [], k: [] }; c.users.set(pk, u); }
+      u[kind].push(j, n);
+    };
+    pk.o.forEach((v, j) => { if (v && !R.has(v)) put(v, 'o', j); });
+    pk.k.forEach((e, j) => { if (e[1] && !R.has(e[1])) put(e[1], 'k', j); });
+    if (C.bytes > 8e6) newChunk();   // ある程度の大きさごとに分ける(戻すときに必要な分だけ読み出せる)
+  }
+  const g = UZ.gen;
+  for (const c of chunks) {
+    if (c.bytes < UZ.big) continue;   // 少ないものは圧縮しない
+    const blob = await uzZip(JSON.stringify(c.vals));
+    if (g !== UZ.gen) return;   // 途中で記録が変わった(戻した・新しく作業した)ら、やめる
+    const Z = { blob, n: blob.size, key: 0, raw: c.bytes, users: c.users, p: null };
+    for (const [pk, u] of c.users) {
+      for (let x = 0; x < u.o.length; x += 2) pk.o[u.o[x]] = null;
+      for (let x = 0; x < u.k.length; x += 2) pk.k[u.k[x]][1] = null;
+      (pk.zc || (pk.zc = new Set())).add(Z); pk.z = true;
+    }
+    c.vals = null; c.at = null;
+    UZ.mem += blob.size; H.size = Math.max(0, H.size - c.bytes);
+    const key = ++UZ.seq, ok = await uzPut(key, await blob.arrayBuffer());   // 保存領域へ(使えなければメモリのまま)
+    if (ok && Z.blob === blob && !Z.p) { Z.key = key; Z.blob = null; UZ.mem -= blob.size; UZ.keys.add(key); }
+    else if (ok) uzDel([key]);
+    await new Promise(r => setTimeout(r, 0));
+  }
+}
+function uzInflateChunk(Z) {
+  if (Z.p) return Z.p;
+  Z.p = (async () => {
+    let blob = Z.blob;
+    if (!blob) { const ab = await uzGet(Z.key); if (!ab) throw new Error('undo record missing'); blob = new Blob([ab]); }
+    const vals = JSON.parse(await uzUnzip(blob));
+    for (const [pk, u] of Z.users) {
+      for (let x = 0; x < u.o.length; x += 2) pk.o[u.o[x]] = vals[u.o[x + 1]];
+      for (let x = 0; x < u.k.length; x += 2) pk.k[u.k[x]][1] = vals[u.k[x + 1]];
+      if (pk.zc) { pk.zc.delete(Z); if (!pk.zc.size) { pk.zc = null; pk.z = false; } }
+    }
+    if (Z.blob) UZ.mem -= Z.n;
+    if (Z.key) uzDel([Z.key]);
+    Z.blob = null; H.size += Z.raw; UZ.gen++;
+    return true;
+  })();
+  return Z.p;
+}
+/* 圧縮した記録を元に戻す(その記録が使っているまとまりを全部読み出す) */
+function uzInflate(pk) {
+  if (!pk || !pk.zc) return Promise.resolve(true);
+  return Promise.all([...pk.zc].map(uzInflateChunk)).then(() => true);
+}
+/* 手が空いたときに、古い大きな記録を順に圧縮する */
+function uzSchedule(ms) {
+  if (!uzCanZip) return;
+  clearTimeout(UZ.tm);
+  UZ.tm = setTimeout(async () => {
+    if (UZ.busy || pjFloat() || TOOLS[S.tool].st || S.pan) { uzSchedule(ms); return; }
+    // もう使われていない保存領域の記録を消す
+    const live = new Set(); for (const pk of H.undo) if (pk && pk.zc) for (const Z of pk.zc) if (Z.key) live.add(Z.key);
+    uzDel([...UZ.keys].filter(k => !live.has(k)));
+    if (UZ.running) { UZ.again = true; return; }   // 前の圧縮がまだ動いている: 終わってからもう一度
+    UZ.running = true;
+    try { await uzCompressOld(); } catch (e) { }
+    UZ.running = false;
+    if (UZ.again) { UZ.again = false; uzSchedule(150); }
+  }, ms || 900);
+}
+/* 次に戻す記録を先回りして読み出しておく */
+function uzPrefetch() {
+  const seen = new Set();   // 近い8回分のうち、圧縮してあるまとまりを2つまで先に読み出す
+  for (let i = H.undo.length - 1, n = 0; i >= 0 && n < 8 && seen.size < 2; i--, n++) {
+    const pk = H.undo[i]; if (!pk || !pk.zc) continue;
+    for (const Z of pk.zc) { if (seen.size >= 2) break; seen.add(Z); uzInflateChunk(Z).catch(() => { }); }
+  }
+}
+{
+  const _push = uhPushUndo;
+  // 圧縮できる環境では、圧縮が追いつくまで一時的に上限を超えてもよい(捨てるのは 2倍を超えたときだけ)
+  if (uzCanZip) uhHardCap = () => UH.cap * 2;
+  uhPushUndo = function (before) {
+    UZ.want = 0; UZ.gen++; const r = _push.apply(this, arguments);
+    uzSchedule(H.size > UH.cap * 0.6 ? 150 : 900);   // 上限に近づいたら早めに圧縮する
+    return r;
+  };
+  const _ub = uhBytes;
+  uhBytes = function () { return _ub() + UZ.mem; };
+  const _undo = undo, _redo = redo;
+  const run = () => {
+    if (UZ.busy) return;
+    while (UZ.want > 0) {
+      const pk = H.undo[H.undo.length - 1];
+      if (!pk) { UZ.want = 0; break; }
+      if (pk.zc) {   // 圧縮してある大きな記録: 読み出してから戻す
+        UZ.busy = true; UZ.gen++;
+        if (typeof setHint === 'function') setHint('元に戻しています…');
+        uzInflate(pk).then(() => { UZ.busy = false; run(); if (typeof toolHint === 'function') toolHint(); requestDraw(); },
+          () => {   // 読み出せなかった: その記録から前は捨てる
+            UZ.busy = false; UZ.want = 0;
+            const i = H.undo.indexOf(pk); if (i >= 0) H.undo.splice(0, i + 1);
+            H.size = uhBytes();
+            if (typeof setHint === 'function') setHint('これより前の取り消し記録は読み出せませんでした');
+          });
+        return;
+      }
+      UZ.want--; _undo();
+    }
+    uzPrefetch();
+  };
+  undo = function () { UZ.want++; run(); };
+  redo = function () { if (UZ.want > 0) { UZ.want--; return; } _redo(); uzPrefetch(); };
+  if (typeof ACT !== 'undefined') { ACT.undo = () => undo(); ACT.redo = () => redo(); }
+  if (uzCanZip) uzDb();
+}
 /* ===================== スマートカーソル(VW 風): 吸着した点の種類でカーソルの形と表示を変える ===================== */
 {
   // 吸着の種類 → 印の形

@@ -12854,6 +12854,421 @@ function fvSelSig(sel) {
     const val = _vpp(vp); VPPC.set(vp, { ref, val }); return val;
   };
 }
+/* ===================== 重い図面でも操作を軽く感じさせる =====================
+   (1) 図面は少しずつ(1コマ数ミリ秒ずつ)描き、描き終わるまでは前の絵を動かして見せる
+   (2) 図形を動かす・変形する間は、動かしている図形だけを描き直す(ほかは描いた絵を使う)
+   (3) 元に戻す用の記録は、変えたときだけ作る(クリックしただけでは作らない) */
+const PJ = {
+  job: null, raf: 0, snap: null, back: null, snapV: null, exKey: '', excl: null, cacheVer: -1, ver: 0,
+  pend: null, dropPend: null, selBaked: '', alt: null, wideFor: '', bg: '#f8f8f1', cvs: {}
+};
+const PS = { memo: null, valid: false, fresh: false, tm: 0 };
+const pjCanvas = name => PJ.cvs[name] || (PJ.cvs[name] = document.createElement('canvas'));
+PJ.snap = pjCanvas('s1'); PJ.back = pjCanvas('s2');
+const pjHeavy = () => FV.rsMs > 14 && !S.exporting;
+const pjVKey = v => v ? `${v.z}|${v.tx}|${v.ty}` : '';
+const pjSame = (a, b) => !!a && !!b && a.z === b.z && a.tx === b.tx && a.ty === b.ty;
+const pjKey = set => { if (!set || !set.size) return ''; let h = set.size; for (const id of set) for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) | 0; return set.size + ':' + h; };
+function pjFloat() {
+  const t = TOOLS[S.tool], st = t && t.st;
+  if (!st || !(st.mode === 'drag' || st.mode === 'grip' || st.mode === 'scale')) return null;
+  const ex = t.exclude ? t.exclude() : null;
+  return ex && ex.size ? ex : null;
+}
+function pjWithView(v, fn) {
+  const s = S.view, o = { z: s.z, tx: s.tx, ty: s.ty };
+  s.z = v.z; s.tx = v.tx; s.ty = v.ty;
+  try { return fn(); } finally { s.z = o.z; s.tx = o.tx; s.ty = o.ty; }
+}
+function pjWideView(v) { const cx = S.W / 2, cy = S.H / 2; return { z: v.z / 3, tx: cx - (cx - v.tx) / 3, ty: cy - (cy - v.ty) / 3 }; }
+function pjSelDragSet() {
+  if (S.tool !== 'select' || !S.sel.size || S.sel.size > 3000) return null;
+  const ids = expandWithDoors(selEditable()); return ids.length ? new Set(ids) : null;
+}
+
+/* ---- 少しずつ描く仕事 ---- */
+function pjStart(kind, view, excl) {
+  const W = cache.width, H = cache.height;
+  let cvx;
+  if (kind === 'main' && PJ.back !== PJ.snap) cvx = PJ.back;
+  else {   // 使っていないキャンバスを使う(表示中の絵に描き込まない)
+    const busy = new Set([PJ.snap, FV.wide && FV.wide.cv, PJ.alt && PJ.alt.cv].filter(Boolean));
+    for (let i = 0; i < 6 && !cvx; i++) { const x = pjCanvas('p' + i); if (!busy.has(x)) cvx = x; }
+    if (kind === 'main') PJ.back = cvx;
+  }
+  if (cvx.width !== W || cvx.height !== H) { cvx.width = W; cvx.height = H; }
+  PJ.job = { kind, view: { z: view.z, tx: view.tx, ty: view.ty }, excl: excl || null, exKey: pjKey(excl), ver: PJ.ver, layer: doc.activeLayer, cv: cvx, c: cvx.getContext('2d'), phase: 0, i: 0, ms: 0, W, H };
+  pjKick();
+}
+function pjStep(budget) {
+  const j = PJ.job; if (!j) return true;
+  if (j.ver !== PJ.ver || j.layer !== doc.activeLayer || j.W !== cache.width || j.H !== cache.height) { PJ.job = null; return true; }
+  const t0 = performance.now(); let done = false;
+  pjWithView(j.view, () => {
+    const c = j.c;
+    if (j.phase === 0) {
+      ensureGeo();
+      c.setTransform(1, 0, 0, 1, 0, 0); c.clearRect(0, 0, j.W, j.H);
+      c.setTransform(dpr, 0, 0, dpr, 0, 0); c.fillStyle = '#f8f8f1'; c.fillRect(0, 0, S.W, S.H);
+      const sh = isSheetMode() ? activeLayerObj() : null;
+      if (sh) drawPaper(c, sh);
+      drawGrid(c);
+      if (sh) drawSheetFrame(c, sh);
+      const [x0, y1] = s2w(0, 0), [x1, y0] = s2w(S.W, S.H);
+      j.rect = [x0, y0, x1, y1]; j.order = new Map(doc.layers.map((l, i) => [l.id, i])); j.buckets = []; j.phase = 1; j.i = 0;
+    }
+    c.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const objs = doc.objects, r = j.rect;
+    while (j.phase === 1) {
+      for (let n = 0; n < 300 && j.i < objs.length; n++, j.i++) {
+        const o = objs[j.i];
+        if (!visState(o) || (j.excl && j.excl.has(o.id)) || !bboxHit(getBBox(o), r[0], r[1], r[2], r[3])) continue;
+        const k = j.order.get(o.layer) ?? 0; (j.buckets[k] || (j.buckets[k] = [])).push(o);
+      }
+      if (j.i >= objs.length) { j.list = []; for (const b of j.buckets) if (b) for (const o of b) j.list.push(o); j.phase = 2; j.i = 0; break; }
+      if (performance.now() - t0 > budget) return;
+    }
+    while (j.phase === 2) {
+      const L = j.list;
+      while (j.i < L.length) { const o = L[j.i++]; drawObj(c, o, (visState(o) === 2 || egOther(o)) ? 'gray' : 'norm'); if (performance.now() - t0 > budget) break; }
+      if (j.i >= L.length) { j.phase = 3; break; }
+      if (performance.now() - t0 > budget) return;
+    }
+    if (j.phase === 3) {
+      if (j.kind === 'main' && !j.excl) {   // たくさん選んでいるときは、選択の色も絵に入れておく(動かしている間は入れない)
+        j.selSig = fvSelSig(S.sel);
+        if (j.selSig) for (const id of S.sel) { if (j.excl && j.excl.has(id)) continue; const o = byId.get(id); if (o && visState(o)) { drawObj(c, o, 'sel'); drawObj(c, o, 'sel2'); } }
+      }
+      done = true;
+    }
+  });
+  j.ms += performance.now() - t0;
+  if (done) pjFinish(j);
+  return done;
+}
+function pjFinish(j) {
+  PJ.job = null;
+  if (j.kind === 'main') {
+    FV.rsMs = FV.rsMs * 0.6 + j.ms * 0.4;
+    const t = PJ.snap; PJ.snap = j.cv; PJ.back = t;
+    PJ.snapV = j.view; PJ.excl = j.excl; PJ.exKey = j.exKey; PJ.cacheVer = j.ver; PJ.selBaked = j.selSig || '';
+    if (!j.excl) PJ.pend = null;
+    try { const d = j.c.getImageData(2, 2, 1, 1).data; PJ.bg = `rgb(${d[0]},${d[1]},${d[2]})`; } catch (e) { }
+    pjBlit(); requestDraw();
+  } else if (j.kind === 'wide') {
+    FV.wide = { cv: j.cv, z: j.view.z, tx: j.view.tx, ty: j.view.ty }; PJ.wideFor = j.forKey;
+  } else if (j.kind === 'alt') {
+    PJ.alt = { cv: j.cv, view: j.view, exKey: j.exKey, excl: j.excl, ver: j.ver, selSig: j.selSig || '' };
+  }
+}
+/* 次に何を描くか(画面の今の状態に合わせる。止まっているときは周りの絵や、選択を除いた絵も用意しておく) */
+function pjNext() {
+  if (PJ.job || !pjHeavy() || !PJ.snapV) return;
+  const v = S.view, fl = pjFloat(), fk = pjKey(fl);
+  const selSig = fl ? '' : fvSelSig(S.sel);
+  if (PJ.ver !== PJ.cacheVer || !pjSame(PJ.snapV, v) || fk !== PJ.exKey || selSig !== PJ.selBaked || (PJ.pend && !fl)) { pjStart('main', v, fl); return; }
+  if (FV.t || fl) return;
+  const wk = pjVKey(PJ.snapV) + '|' + PJ.ver;
+  if (PJ.wideFor !== wk) { pjStart('wide', pjWideView(v), null); PJ.job.forKey = wk; return; }
+  const ds = pjSelDragSet(), dk = pjKey(ds);
+  if (dk && !(PJ.alt && PJ.alt.exKey === dk && pjSame(PJ.alt.view, v) && PJ.alt.ver === PJ.ver)) pjStart('alt', v, ds);
+}
+function pjKick() {
+  if (PJ.raf) return;
+  const loop = () => {
+    PJ.raf = 0;
+    if (!PJ.job) pjNext();
+    if (!PJ.job) return;
+    // 画面を動かしている最中は描かない(動かすのを優先)。止まったら少しずつ描く
+    if (FV.t && performance.now() - FV.t < 140) { PJ.raf = requestAnimationFrame(loop); return; }
+    pjStep(pjFloat() ? 6 : 10);
+    PJ.raf = requestAnimationFrame(loop);
+  };
+  PJ.raf = requestAnimationFrame(loop);
+}
+/* 取っておいた絵(と周りの粗い絵)を今の位置・大きさに合わせて置く */
+function pjBlit() {
+  const s = PJ.snapV, v = S.view; if (!s) return;
+  const W = cache.width, H = cache.height;
+  cctx.setTransform(1, 0, 0, 1, 0, 0);
+  if (!pjSame(s, v)) {
+    cctx.fillStyle = PJ.bg; cctx.fillRect(0, 0, W, H);
+    cctx.imageSmoothingEnabled = true;
+    const w = FV.wide;
+    if (w && w.cv.width === W && w.cv.height === H && (!PJ.wideFor || PJ.wideFor.endsWith('|' + PJ.cacheVer))) { const kw = v.z / w.z; cctx.drawImage(w.cv, (v.tx - w.tx * kw) * dpr, (v.ty - w.ty * kw) * dpr, W * kw, H * kw); }
+    const k = v.z / s.z; cctx.drawImage(PJ.snap, (v.tx - s.tx * k) * dpr, (v.ty - s.ty * k) * dpr, W * k, H * k);
+  } else { cctx.clearRect(0, 0, W, H); cctx.drawImage(PJ.snap, 0, 0); }
+  FV.cv = { z: v.z, tx: v.tx, ty: v.ty };
+}
+function pjAdoptCache() {   // ふつうに描いた絵を、取っておく絵にする
+  const W = cache.width, H = cache.height, s = PJ.snap;
+  if (s.width !== W || s.height !== H) { s.width = W; s.height = H; }
+  const g = s.getContext('2d'); g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, W, H); g.drawImage(cache, 0, 0);
+  PJ.snapV = FV.cv ? Object.assign({}, FV.cv) : { z: S.view.z, tx: S.view.tx, ty: S.view.ty };
+  PJ.excl = null; PJ.exKey = ''; PJ.cacheVer = PJ.ver; PJ.selBaked = FV.selSig || '';
+}
+
+/* ---- 画面を描くところ ---- */
+{
+  const _df = drawFrame;
+  drawFrame = function () {
+    if (!pjHeavy()) { PJ.snapV = null; PJ.job = null; return _df.apply(this, arguments); }
+    if (!PJ.snapV || cache.width !== PJ.snap.width || cache.height !== PJ.snap.height) {   // はじめて・画面の大きさが変わった: いったん全部描く
+      S.dirty = true; const r = _df.apply(this, arguments); pjAdoptCache(); pjKick(); return r;
+    }
+    const fl = pjFloat(), fk = pjKey(fl);
+    if (S.dirty) {
+      if (PJ.dropPend) { PJ.pend = PJ.dropPend; PJ.dropPend = null; PJ.cacheVer = PJ.ver; }
+      if (PJ.ver !== PJ.cacheVer) {   // 図形を変えた(元に戻す・削除など): その場で描き直す
+        PJ.job = null; pjStart('main', S.view, fl); while (PJ.job && !pjStep(1e9)) { }
+      } else if (!pjSame(FV.cv, S.view)) pjBlit();
+      S.dirty = false; pjKick();
+    }
+    // 動かし始め: 選択を除いた絵が用意してあれば、すぐに入れ替える(元の位置に残像を出さない)
+    if (fl && fk !== PJ.exKey) {
+      const a = PJ.alt;
+      if (a && a.exKey === fk && a.ver === PJ.ver && pjSame(a.view, PJ.snapV)) {
+        const t = PJ.snap; PJ.snap = a.cv; PJ.alt = null; PJ.back = t; PJ.excl = a.excl; PJ.exKey = fk; PJ.selBaked = a.selSig; pjBlit();
+      }
+      pjKick();
+    }
+    if (!fl && PJ.pend === null && PJ.exKey && !PJ.job) pjKick();
+    // 動かしている図形は、上に重ねて描く
+    const over = new Set(); if (fl) for (const id of fl) over.add(id); if (PJ.pend) for (const id of PJ.pend) over.add(id);
+    const keep = S.sel, hideSel = !!fl;
+    if (hideSel) S.sel = new Set();
+    FV.selSig = fvSelSig();
+    let r;
+    try { r = _df.apply(this, arguments); }
+    finally { if (hideSel) S.sel = keep; }
+    if (over.size) pjOverlay(over, fl);
+    return r;
+  };
+}
+function pjOverlay(ids, fl) {
+  const st = TOOLS.select.st, c = ctx;
+  if (st && st.lazy && fl) {   // まとめて動かしている: 動かす前に描いた絵をずらすだけ
+    const v = S.view, vk = pjVKey(v);
+    if (!st.spr || st.sprKey !== vk) {
+      const sp = st.spr || document.createElement('canvas'); if (sp.width !== cv.width || sp.height !== cv.height) { sp.width = cv.width; sp.height = cv.height; }
+      const g = sp.getContext('2d'); g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, sp.width, sp.height); g.setTransform(dpr, 0, 0, dpr, 0, 0);
+      const os = [...fl].map(id => byId.get(id)).filter(o => o && visState(o));
+      for (const o of os) drawObj(g, o, 'norm');
+      for (const o of os) if (keepSelHas(o.id)) { drawObj(g, o, 'sel'); drawObj(g, o, 'sel2'); }
+      st.spr = sp; st.sprKey = vk;
+    }
+    const d = st.lastD || [0, 0];
+    c.setTransform(1, 0, 0, 1, 0, 0); c.drawImage(st.spr, Math.round(d[0] * v.z * dpr), Math.round(-d[1] * v.z * dpr));
+    c.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const t = TOOLS[S.tool]; if (t && t.preview) t.preview(c);
+    return;
+  }
+  c.setTransform(dpr, 0, 0, dpr, 0, 0);
+  for (const id of ids) { const o = byId.get(id); if (o && visState(o)) drawObj(c, o, (visState(o) === 2 || egOther(o)) ? 'gray' : 'norm'); }
+  for (const id of ids) { const o = byId.get(id); if (o && visState(o) && keepSelHas(id)) { drawObj(c, o, 'sel'); drawObj(c, o, 'sel2'); } }
+  const t = TOOLS[S.tool]; if (fl && t && t.preview) t.preview(c);
+}
+function keepSelHas(id) { return S.sel.has(id); }
+
+/* ---- 動かしている図形だけの形を作り直す(ほかの図形の計算はそのまま使う) ---- */
+{
+  const _dg = docGeomChanged;
+  docGeomChanged = function () {
+    PS.valid = false; PS.build = null;
+    const fl = pjHeavy() ? pjFloat() : null;
+    if (fl && ![...fl].some(id => { const o = byId.get(id); return !o || o.t === 'wall' || o.t === 'door' || o.t === 'win'; })) {
+      for (const id of fl) BC.delete(id);
+      for (const k of [...PC.keys()]) { const i = k.indexOf('|'); if (fl.has(i < 0 ? k : k.slice(0, i))) PC.delete(k); }
+      S.dirty = true; requestDraw(); return;
+    }
+    PJ.ver++;
+    return _dg.apply(this, arguments);
+  };
+  const _adc = afterDocChange;
+  afterDocChange = function () { PJ.ver++; PS.valid = false; PS.build = null; const r = _adc.apply(this, arguments); psLater(); return r; };
+}
+
+/* ---- まとめて動かすとき: 動かしている間は図形そのものは変えず、離したときに一度だけ動かす ---- */
+{
+  const sel = TOOLS.select, _ad = sel.applyDrag, _fd = sel.finishDrag, _up = sel.up, _cancel = sel.cancel;
+  const realize = st => { if (st && st.lazy) { st.lazy = false; _ad.call(sel, st, st.lastD || [0, 0]); } };
+  sel.applyDrag = function (st, d) {
+    if (pjHeavy() && st && st.mode === 'drag') { st.lastD = d; st.lazy = true; S.dirty = true; requestDraw(); return; }
+    return _ad.call(this, st, d);
+  };
+  // 離したとき: 動かした図形の形の計算だけ作り直す(ほかの図形はそのまま使う)
+  const partial = (fl, fn) => {
+    if (!pjHeavy() || !fl || [...fl].some(id => { const o = byId.get(id); return !o || o.t === 'wall' || o.t === 'door' || o.t === 'win' || o.t === 'group' && (o.objs || []).some(c => c.t === 'wall'); })) return fn();
+    PJ.partial = fl;
+    try { return fn(); } finally { PJ.partial = null; }
+  };
+  sel.finishDrag = function (st) { const fl = pjFloat(); realize(st); if (pjHeavy() && fl) PJ.dropPend = fl; return partial(fl, () => _fd.call(this, st)); };
+  sel.up = function (e, p, raw) {
+    const st = this.st;
+    if (st && (st.mode === 'drag' || st.mode === 'grip' || st.mode === 'scale') && !st.held) { const fl = pjFloat(); realize(st); if (pjHeavy() && fl) PJ.dropPend = fl; return partial(fl, () => _up.call(this, e, p, raw)); }
+    return _up.call(this, e, p, raw);
+  };
+  const forget = fl => {
+    for (const id of fl) BC.delete(id);
+    for (const k of [...PC.keys()]) { const i = k.indexOf('|'); if (fl.has(i < 0 ? k : k.slice(0, i))) PC.delete(k); }
+    if (typeof VPC !== 'undefined') for (const M of [VPC, VBC]) for (const k of [...M.keys()]) if (fl.has(k.split('|')[1])) M.delete(k);   // 「ビューポート|図形|縮尺」
+  };
+  const _ri = rebuildIndex;
+  rebuildIndex = function () {
+    if (!PJ.partial) return _ri.apply(this, arguments);
+    byId.clear(); for (const o of doc.objects) byId.set(o.id, o); forget(PJ.partial);
+  };
+  const _ig = invalidateGeo;
+  invalidateGeo = function () { if (PJ.partial) { forget(PJ.partial); return; } return _ig.apply(this, arguments); };
+  sel.cancel = function () { const st = this.st; if (st) st.lazy = false; return _cancel ? _cancel.apply(this, arguments) : undefined; };
+}
+
+/* ---- 選んだビューポートは枠だけ光らせる(中身を毎回描き直さない) ---- */
+{
+  const _do = drawObj;
+  drawObj = function (c, o, mode, sc) {
+    if (o && o.t === 'vport' && (mode === 'sel' || mode === 'sel2')) {
+      if (mode === 'sel2') return;
+      const b = getBBox(o), a = w2s([b[0], b[3]]), z = w2s([b[2], b[1]]);
+      c.save(); c.setLineDash([]); c.lineWidth = 2; c.strokeStyle = 'rgba(40,110,230,.9)'; c.strokeRect(a[0], a[1], z[0] - a[0], z[1] - a[1]); c.restore();
+      return;
+    }
+    if (o && o.t === 'vport' && (mode === 'norm' || mode === 'gray') && pjHeavy() && !(typeof VPX !== 'undefined' && VPX)) {
+      const r = vpCached(c, o, mode, sc); if (r) return;
+    }
+    return _do.apply(this, arguments);
+  };
+  /* ビューポートの中身は一度絵にしておき、同じ大きさで表示する間は絵を貼るだけにする */
+  const VPB = new Map();
+  function vpCached(c, vp, mode, sc) {
+    const z = S.view.z, b = getBBox(vp), cw = (b[2] - b[0]) * z, ch = (b[3] - b[1]) * z;
+    if (!(cw > 2 && ch > 2) || cw * ch * dpr * dpr > 9e6) return false;   // 大きく拡大しているときは、そのまま描く(見えている所だけ描かれる)
+    let e = VPB.get(vp.id);
+    if (!e || e.ver !== PJ.ver || e.mode !== mode || e.z !== z || e.ref !== vp) {
+      const cvx = (e && e.cv) || document.createElement('canvas'), W = Math.ceil(cw * dpr), H = Math.ceil(ch * dpr);
+      if (cvx.width !== W || cvx.height !== H) { cvx.width = W; cvx.height = H; }
+      const g = cvx.getContext('2d'); g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, W, H); g.setTransform(dpr, 0, 0, dpr, 0, 0);
+      const sw = S.W, sh = S.H;
+      try { pjWithView({ z, tx: -b[0] * z, ty: b[3] * z }, () => _do.call(null, g, vp, mode, sc)); }
+      finally { S.W = sw; S.H = sh; }
+      e = { cv: cvx, ver: PJ.ver, mode, z, ref: vp }; VPB.set(vp.id, e);
+      if (VPB.size > 60) VPB.delete(VPB.keys().next().value);
+    }
+    const a = w2s([b[0], b[3]]);
+    c.save(); c.setTransform(dpr, 0, 0, dpr, 0, 0); c.drawImage(e.cv, a[0], a[1], cw, ch); c.restore();
+    return true;
+  }
+}
+
+/* ---- 動かしている間のオブジェクト情報は書き換えず、止めたとき(離したとき)にまとめて書き換える ---- */
+{
+  const _ui = updateInfo; let tm = 0, args = null;
+  const later = () => { clearTimeout(tm); tm = setTimeout(() => { if (pjFloat()) { later(); return; } const a = args; args = null; if (a) _ui.apply(null, a); }, 220); };
+  updateInfo = function () {
+    if (pjHeavy() && pjFloat()) { args = arguments; later(); return; }
+    args = null; clearTimeout(tm);
+    return _ui.apply(this, arguments);
+  };
+}
+/* ---- 元に戻す用の記録: 変えていないときは、前に作った記録を使う ---- */
+{
+  const _snap = snapshot;
+  const real = () => { const s = _snap(); PS.memo = s; PS.valid = true; return s; };
+  snapshot = function () { return PS.valid && PS.memo !== null ? PS.memo : real(); };
+  change = function (fn) {
+    const before = snapshot(); PS.valid = false; fn();
+    const now = real();
+    if (now === before) { rebuildIndex(); return; }
+    PS.fresh = true; commit(before);
+  };
+  commit = function (before) {
+    if (PS.fresh) {   // change() でもう新しい状態を記録してある
+      PS.fresh = false;
+      const now = PS.memo; if (now === before) return;
+      H.undo.push(before); H.size += before.length; H.redo = [];
+      while (H.undo.length > 1 && (H.undo.length > 80 || H.size > 80e6)) H.size -= H.undo.shift().length;
+      afterDocChange(); PS.memo = now; PS.valid = true; return;
+    }
+    // 図形を動かした・変形したあと: 記録だけ先に積み、新しい状態の書き出しは手が空いたときにする
+    H.undo.push(before); H.size += before.length; H.redo = [];
+    while (H.undo.length > 1 && (H.undo.length > 80 || H.size > 80e6)) H.size -= H.undo.shift().length;
+    afterDocChange(); PS.valid = false; psLater();
+  };
+  undo = function () {
+    if (!H.undo.length) return;
+    H.redo.push(snapshot()); const s = H.undo.pop(); H.size -= s.length; doc = JSON.parse(s); S.sel.clear(); afterDocChange();
+    PS.memo = s; PS.valid = true;
+  };
+  redo = function () {
+    if (!H.redo.length) return;
+    H.undo.push(snapshot()); const s = H.redo.pop(); doc = JSON.parse(s); S.sel.clear(); afterDocChange();
+    PS.memo = s; PS.valid = true;
+  };
+  const inval = e => {
+    if (e && e.type === 'keydown' && (['Shift', 'Control', 'Alt', 'Meta', 'Escape', 'Tab', 'CapsLock'].includes(e.key) || /^F\d+$/.test(e.key))) return;   // 図面を変えないキー
+    PS.valid = false; psLater();
+  };
+  for (const ev of ['input', 'change', 'keydown', 'paste', 'cut', 'drop']) document.addEventListener(ev, inval, true);
+  const _ld = loadDocObject; loadDocObject = function () { PS.valid = false; PJ.ver++; const r = _ld.apply(this, arguments); psLater(); return r; };
+}
+function psLater() {   // 手が空いたときに、次の操作のための記録を少しずつ作っておく(長く止まらない)
+  clearTimeout(PS.tm); PS.build = null;
+  PS.tm = setTimeout(() => {
+    if (PS.valid) return;
+    if (pjFloat() || TOOLS[S.tool].st || S.pan) { psLater(); return; }
+    const b = PS.build = { parts: [], i: 0, objs: doc.objects, doc, head: null };
+    const step = () => {
+      if (PS.build !== b || PS.valid) return;
+      if (doc !== b.doc || doc.objects !== b.objs || pjFloat() || TOOLS[S.tool].st) { psLater(); return; }
+      const t0 = performance.now();
+      while (b.i < b.objs.length && performance.now() - t0 < 6) for (let n = 0; n < 20 && b.i < b.objs.length; n++) b.parts.push(JSON.stringify(b.objs[b.i++]));
+      if (b.i < b.objs.length) { setTimeout(step, 0); return; }
+      const mark = '\u0000OBJS\u0000', head = JSON.stringify(Object.assign({}, doc, { objects: mark }));
+      const s = head.replace(JSON.stringify(mark), '[' + b.parts.join(',') + ']');
+      if (PS.build === b && !PS.valid) { PS.memo = s; PS.valid = true; }
+      PS.build = null;
+    };
+    setTimeout(step, 0);
+  }, 300);
+}
+/* perf1127 の「止まってから広い範囲をまとめて描く」は、重い図面では上の少しずつ描く仕組みに任せる */
+{ const _w = fvWideLater; fvWideLater = function () { if (pjHeavy()) { pjKick(); return; } return _w.apply(this, arguments); }; }
+/* ---- 図形が見えるか(表示・グレー・非表示)の判定を使い回す(レイヤ・クラスの設定が変わるまで) ---- */
+{
+  const _vs = visState; let sig = null, fresh = false, memo = new WeakMap();
+  const curSig = () => {
+    let k = doc.activeLayer + '|' + doc.activeClass + '|' + othOpt('layerOpt') + '|' + othOpt('classOpt') + '|' + (doc.editGroup ? 1 : 0) + '|';
+    for (const l of doc.layers) k += l.id + (l.vis | 0) + (l.type === 'sheet' ? 's' : '') + ',';
+    k += '|'; for (const c of doc.classes) k += c.id + (c.vis | 0) + ',';
+    return k;
+  };
+  visState = function (o) {
+    if (typeof VPX !== 'undefined' && VPX) return _vs(o);   // ビューポートの中はクラスの表示がビューポートごとに違うので使い回さない
+    if (!fresh) {   // この処理(イベント1回分)の最初に、設定が変わっていないか確かめる
+      fresh = true; queueMicrotask(() => { fresh = false; });
+      const k = curSig(); if (k !== sig) { sig = k; memo = new WeakMap(); }
+    }
+    const e = memo.get(o);
+    if (e && e.l === o.layer && e.c === o.cls) return e.v;
+    const v = _vs(o); memo.set(o, { l: o.layer, c: o.cls, v }); return v;
+  };
+}
+/* ---- 動かすときの吸着: つかんだ点に近い点から順に調べ、時間をかけすぎない ---- */
+{
+  const _ms = magnetSnap;
+  magnetSnap = function (st, d) {
+    if (!st || !st.mpts || st.mpts.length <= 6) return _ms.apply(this, arguments);
+    if (!st.mptsAll) { const s0 = st.start || [0, 0]; st.mptsAll = st.mpts.slice().sort((a, b) => V.dist(a, s0) - V.dist(b, s0)); st.mN = 6; }
+    const keep = st.mpts; st.mpts = st.mptsAll.slice(0, st.mN);
+    const t0 = performance.now();
+    try { return _ms.call(this, st, d); }
+    finally {
+      st.mpts = keep;
+      const ms = performance.now() - t0;   // 1回 6ms 以内に収まるよう、調べる点の数を調整
+      st.mN = Math.max(2, Math.min(st.mptsAll.length, ms > 6 ? Math.floor(st.mN * 0.7) : ms < 3 ? st.mN + 2 : st.mN));
+    }
+  };
+}
 /* ===================== スマートカーソル(VW 風): 吸着した点の種類でカーソルの形と表示を変える ===================== */
 {
   // 吸着の種類 → 印の形

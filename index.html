@@ -410,7 +410,7 @@ if ((location.protocol === 'https:' || location.hostname === 'localhost') && 'se
 <script>
 'use strict';
 /* ===================== 基本ユーティリティ ===================== */
-const BUILD_ID = '2026-11-29 18:23';
+const BUILD_ID = '2026-11-29 18:58';
 const APP_NAME = '2D作図ツール', APP_VER = 3;
 const TAU = Math.PI * 2;
 const V = {
@@ -11878,8 +11878,8 @@ function importD2VW(x) {
   const dsOf = n => {
     dsCount.set(n, (dsCount.get(n) || 0) + 1);
     let s = dsMap.get(n); if (s) return s.id;
-    if (!d.dimStds || !d.dimStds.length) d.dimStds = clone(DIMSTD_PRESETS);
-    const k = VW_DIMSTD[n], base = DIMSTD_PRESETS[0];
+    if (!dsMap.size) d.dimStds = [];   // VW の寸法規格を使っている図面では、規格の一覧も VW と同じ名前だけにする
+    const m = (x.dimStds || {})[n], k = dsClean(m) || VW_DIMSTD[n], base = DIMSTD_PRESETS[0];
     s = Object.assign(clone(base), k || {}, { id: 'vw:' + n, name: n });
     d.dimStds.push(s); dsMap.set(n, s); return s.id;
   };
@@ -11912,6 +11912,27 @@ function importD2VW(x) {
   };
   for (const o of x.objects) { const r = conv(o, layerOf(o)); if (r) d.objects.push(r); }
   if (!d.layers.length) d.layers.push({ id: uid(), type: 'design', name: 'レイヤ-1', vis: 1, lock: false, scale: 50 });
+  /* 登録ビュー: VW の登録ビューは取り出せないので、代わりにシートレイヤのビューポートごとに
+     「そのビューポートに写っているレイヤ・クラスの表示」と「写っている範囲」を登録ビューにする */
+  {
+    const bySheet = new Map();
+    for (const o of x.objects) if (o.t === 'vport' && o.sheet !== undefined) { if (!bySheet.has(o.sheet)) bySheet.set(o.sheet, []); bySheet.get(o.sheet).push(o); }
+    const W = (typeof S !== 'undefined' && S.W) || 1200, H = (typeof S !== 'undefined' && S.H) || 800;
+    d.views = d.views || [];
+    for (const s of x.sheets || []) {
+      const vps = bySheet.get(s.name) || []; const title = s.title || s.name;
+      vps.forEach((o, i) => {
+        const ids = (o.layers || []).map(n => lays.get(n)).filter(Boolean).map(l => l.id); if (!ids.length) return;
+        const layVis = {}; for (const l of d.layers) layVis[l.id] = ids.includes(l.id) ? 1 : 0;
+        const clsVis = {}; for (const c of d.classes) { const v = (o.clsVis || {})[c.name]; clsVis[c.id] = v === undefined ? 1 : v; }
+        const sc = o.scale > 0 ? o.scale : 50, ww = Math.max(1, (o.w || 100) * sc), hh = Math.max(1, (o.h || 100) * sc);
+        const nm = vps.length === 1 ? title : `${title} - ${o.name && !/^Viewport-\d+$/i.test(o.name) ? o.name : 'ビューポート' + (i + 1)}`;
+        const v = { id: uid(), name: nm, layer: ids[0], layerOpt: 4, layVis, classOpt: 4, clsVis, fromSheet: s.name };
+        if (isFinite(o.cx) && isFinite(o.cy)) Object.assign(v, { cx: o.cx, cy: o.cy, z: Math.min(W / ww, H / hh) * 0.92 });
+        d.views.push(v);
+      });
+    }
+  }
   if (dsCount.size) d.dimStd = 'vw:' + [...dsCount].sort((p, q) => q[1] - p[1])[0][0];   // 新しく描く寸法は、いちばん多く使われている規格で
   const act = x.active && (lays.get(x.active) || shs.get(x.active));   // Vectorworks で開いていたレイヤを開く
   d.activeLayer = act ? act.id : (d.layers.find(l => l.vis) || d.layers[0]).id; d.activeClass = byCls.get('一般').id;
@@ -11951,14 +11972,24 @@ ACT.vwxIn = async () => {
   add('取り出す', ['Vectorworks 交換ファイル取り出し…(.d2vw.json)', 'vwxOut']);
 }
 
+/* 取り出しスクリプトが測った寸法規格の形(用紙上の mm)を、ツールの寸法規格の値にする */
+function dsClean(m) {
+  if (!m || typeof m !== 'object') return null;
+  const r = {}, num = (v, lo, hi) => (typeof v === 'number' && isFinite(v) && v >= lo && v <= hi) ? v : undefined;
+  if (['tick', 'arrow', 'open', 'dot', 'circle', 'none'].includes(m.mark)) r.mark = m.mark;
+  for (const [k, lo, hi] of [['mSize', 0.05, 20], ['gap', 0, 50], ['ext', 0, 50], ['txtOff', 0, 50]]) { const v = num(m[k], lo, hi); if (v !== undefined) r[k] = v; }
+  if (m.tPos === 'center') r.tPos = 'inline'; else if (m.tPos === 'above') r.tPos = 'above';
+  r.fixed = false; r.dimExt = 0;
+  return Object.keys(r).length > 2 ? r : null;
+}
 /* Vectorworks の寸法規格の中身(VW の「カスタム寸法規格の編集」で確かめた値。長さは用紙上の mm)。
-   VW の欄: 上から「文字と寸法線の間」「(寸法線のはみ出し)」「補助線の寸法線から先」「補助線の固定長」「図形と補助線の間」 */
+   取り出しスクリプトが形を測れなかったときの予備 */
 const VW_DIMSTD = {
-  'SAL1': { mark: 'dot', mSize: 0.6, txtOff: 0.1, dimExt: 0, ext: 1, gap: 0.6, fixed: false, tPos: 'above' },
-  'SAL2': { mark: 'dot', mSize: 0.6, txtOff: 0.2, dimExt: 0, ext: 0, gap: 0.3, fixed: false, tPos: 'above' },
-  'SAL3': { mark: 'dot', mSize: 0.6, txtOff: 0.2, dimExt: 0, ext: 0, gap: 0.3, fixed: false, tPos: 'above' },
-  '寸法3': { mark: 'dot', mSize: 0.6, txtOff: 0.01, dimExt: 0, ext: 0, gap: 0.04, fixed: false, tPos: 'above' },
-  '寸法3矢印': { mark: 'arrow', mSize: 2, txtOff: 0.01, dimExt: 0, ext: 0, gap: 0.04, fixed: false, tPos: 'above' },
+  'SAL1': { mark: 'dot', mSize: 0.5, txtOff: 0.1, dimExt: 0, ext: 0.6, gap: 1, fixed: false, tPos: 'above' },
+  'SAL2': { mark: 'dot', mSize: 0.5, txtOff: 0.2, dimExt: 0, ext: 0.3, gap: 0, fixed: false, tPos: 'above' },
+  'SAL3': { mark: 'dot', mSize: 0.5, txtOff: 0.2, dimExt: 0, ext: 0.3, gap: 0, fixed: false, tPos: 'above' },
+  '寸法3': { mark: 'dot', mSize: 0.5, txtOff: 0.01, dimExt: 0, ext: 0.04, gap: 0, fixed: false, tPos: 'above' },
+  '寸法3矢印': { mark: 'arrow', mSize: 2, txtOff: 0.01, dimExt: 0, ext: 0.04, gap: 0, fixed: false, tPos: 'above' },
 };
 
 /* ===================== 2026-11-27 追加: 文字の改行 / パレットの自由配置 / 用紙スナップ / 白い画面 ===================== */
@@ -12769,6 +12800,15 @@ S.zoomLW = (() => { try { return localStorage.getItem('draft2d.zoomLW') === '1';
 }
 
 /* ---------- 動作を軽く ---------- */
+/* 背景の色: 絵から1点読み戻すのは重い(GPU を待たせる)ので、表示の設定が変わったときだけ読む */
+const FVBG = { key: null, c: null };
+function fvBg(def) {
+  const k = [S.dark ? 1 : 0, S.viewKey, (typeof findLayer === 'function' && findLayer(doc.activeLayer) || {}).type].join('|');
+  if (FVBG.key === k && FVBG.c) return FVBG.c;
+  try { const d = cctx.getImageData(1, 1, 1, 1).data; FVBG.c = `rgb(${d[0]},${d[1]},${d[2]})`; FVBG.key = k; return FVBG.c; } catch (e) { return def; }
+}
+/* 絵を動かして見せる仕組みに切り替える目安(描き直しにかかる ms)。iPad などタッチの端末は早めに切り替えて、指の動きに遅れないようにする */
+const fvThr = () => (navigator.maxTouchPoints > 1 ? 7 : 14);
 const FV = { cv: null, t: 0, timer: null, tmp: document.createElement('canvas'), selSig: '', selIn: false };
 /* (1) 画面の移動・拡大縮小のあいだは、描いてある絵をそのまま動かして見せ、止まったらきちんと描き直す */
 function fvMoved() {
@@ -12779,7 +12819,7 @@ function fvMoved() {
 const FV_WK = 3;
 function fvWideLater() {
   clearTimeout(FV.wTimer);
-  if (!(FV.rsMs > 14)) return;   // 軽い図面は動かしながら毎回描けるので不要
+  if (!(FV.rsMs > fvThr())) return;   // 軽い図面は動かしながら毎回描けるので不要
   FV.wTimer = setTimeout(() => {
     if (FV.t || S.dirty || !FV.cv) return;
     const W = cache.width, H = cache.height, keep = FV.tmp;
@@ -12816,7 +12856,7 @@ function fvBlit() {
   if (t.width !== W || t.height !== H) { t.width = W; t.height = H; }
   const g = t.getContext('2d'); g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, W, H); g.drawImage(cache, 0, 0);
   let bg = '#f8f8f1';
-  try { const d = cctx.getImageData(1, 1, 1, 1).data; bg = `rgb(${d[0]},${d[1]},${d[2]})`; } catch (e) { }
+  bg = fvBg(bg);
   cctx.setTransform(1, 0, 0, 1, 0, 0); cctx.fillStyle = bg; cctx.fillRect(0, 0, W, H);
   cctx.imageSmoothingEnabled = true;
   const w = FV.wide;   // 止まっている間に描いておいた広い範囲の絵で、新しく見えた所を埋める(白くしない)
@@ -12855,7 +12895,7 @@ function fvSelSig(sel) {
   const _df = drawFrame;
   drawFrame = function () {
     // 移動・拡大縮小の途中: 絵を動かすだけ(止まると描き直す)
-    if (S.dirty && FV.t && FV.cv && FV.rsMs > 14 && performance.now() - FV.t < 400 && fvBlit()) S.dirty = false;
+    if (S.dirty && FV.t && FV.cv && FV.rsMs > fvThr() && performance.now() - FV.t < 400 && fvBlit()) S.dirty = false;
     // たくさん選んでいる: 選択の色は取っておいた絵に入っている
     const busySel = TOOLS.select && TOOLS.select.st;
     const sig = fvSelSig();
@@ -12890,7 +12930,7 @@ const PS = { memo: null, pk: null, valid: false, fresh: false, tm: 0 };
 const UH = { max: 100, cap: 250e6, prevO: new Map(), prevK: new Map(), recent: [] };
 const pjCanvas = name => PJ.cvs[name] || (PJ.cvs[name] = document.createElement('canvas'));
 PJ.snap = pjCanvas('s1'); PJ.back = pjCanvas('s2');
-const pjHeavy = () => FV.rsMs > 14 && !S.exporting;
+const pjHeavy = () => FV.rsMs > fvThr() && !S.exporting;
 const pjVKey = v => v ? `${v.z}|${v.tx}|${v.ty}` : '';
 const pjSame = (a, b) => !!a && !!b && a.z === b.z && a.tx === b.tx && a.ty === b.ty;
 const pjKey = set => { if (!set || !set.size) return ''; let h = set.size; for (const id of set) for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) | 0; return set.size + ':' + h; };
@@ -12975,10 +13015,17 @@ function pjFinish(j) {
   PJ.job = null;
   if (j.kind === 'main') {
     FV.rsMs = FV.rsMs * 0.6 + j.ms * 0.4;
+    // 画面を動かしたあとの描き直し: 今見えている(引き伸ばした)絵から、きれいな絵へ少しずつ入れ替える
+    const viewOnly = PJ.snapV && !pjSame(PJ.snapV, j.view) && j.ver === PJ.cacheVer && pjSame(j.view, S.view) && !j.excl;
+    if (viewOnly) {
+      const f = pjCanvas('fade'); if (f.width !== cache.width || f.height !== cache.height) { f.width = cache.width; f.height = cache.height; }
+      const g = f.getContext('2d'); g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, f.width, f.height); g.drawImage(cache, 0, 0);
+      PJ.fade = { t0: performance.now(), v: { z: j.view.z, tx: j.view.tx, ty: j.view.ty } };
+    } else PJ.fade = null;
     const t = PJ.snap; PJ.snap = j.cv; PJ.back = t;
     PJ.snapV = j.view; PJ.excl = j.excl; PJ.exKey = j.exKey; PJ.cacheVer = j.ver; PJ.selBaked = j.selSig || '';
     if (!j.excl) PJ.pend = null;
-    try { const d = j.c.getImageData(2, 2, 1, 1).data; PJ.bg = `rgb(${d[0]},${d[1]},${d[2]})`; } catch (e) { }
+    { const k = [S.dark ? 1 : 0, S.viewKey].join('|'); if (PJ.bgKey !== k || !PJ.bg) { try { const d = j.c.getImageData(2, 2, 1, 1).data; PJ.bg = `rgb(${d[0]},${d[1]},${d[2]})`; PJ.bgKey = k; } catch (e) { } } }   // 背景色は設定が変わったときだけ読む
     pjBlit(); requestDraw();
   } else if (j.kind === 'wide') {
     FV.wide = { cv: j.cv, z: j.view.z, tx: j.view.tx, ty: j.view.ty }; PJ.wideFor = j.forKey;
@@ -13042,6 +13089,14 @@ function pjAdoptCache() {   // ふつうに描いた絵を、取っておく絵�
       S.dirty = true; const r = _df.apply(this, arguments); pjAdoptCache(); pjKick(); return r;
     }
     const fl = pjFloat(), fk = pjKey(fl);
+    if (PJ.fade) {   // きれいな絵へ入れ替え中(0.18秒)
+      const p = (performance.now() - PJ.fade.t0) / 180;
+      if (p >= 1 || FV.t || fl || !pjSame(PJ.fade.v, S.view) || S.dirty) { PJ.fade = null; if (!S.dirty) pjBlit(); }
+      else {
+        pjBlit(); cctx.setTransform(1, 0, 0, 1, 0, 0); cctx.globalAlpha = 1 - p * p * (3 - 2 * p); cctx.drawImage(pjCanvas('fade'), 0, 0); cctx.globalAlpha = 1;
+        requestDraw();
+      }
+    }
     if (S.dirty) {
       if (PJ.dropPend) { PJ.pend = PJ.dropPend; PJ.dropPend = null; PJ.cacheVer = PJ.ver; }
       if (PJ.ver !== PJ.cacheVer) {   // 図形を変えた(元に戻す・削除など): その場で描き直す
@@ -13264,6 +13319,7 @@ function psLater() {   // 手が空いたときに、次の操作のための記
 /* ---- 図形が見えるか(表示・グレー・非表示)の判定を使い回す(レイヤ・クラスの設定が変わるまで) ---- */
 {
   const _vs = visState; let sig = null, fresh = false, memo = new WeakMap();
+  const _adc2 = afterDocChange; afterDocChange = function () { fresh = false; sig = null; return _adc2.apply(this, arguments); };   // 図面が変わったら、同じ処理の中でも確かめ直す
   const curSig = () => {
     let k = doc.activeLayer + '|' + doc.activeClass + '|' + othOpt('layerOpt') + '|' + othOpt('classOpt') + '|' + (doc.editGroup ? 1 : 0) + '|';
     for (const l of doc.layers) k += l.id + (l.vis | 0) + (l.type === 'sheet' ? 's' : '') + ',';
@@ -13369,6 +13425,28 @@ function uhRestore(pk, cur) {
 }
 /* メニューやボタンが古い元に戻す処理を直接持っているので、新しい方に差し替える */
 if (typeof ACT !== 'undefined') { ACT.undo = () => undo(); ACT.redo = () => redo(); }
+/* ==== 寸法の文字の大きさ: 文字サイズの操作(ビューバー・文字メニュー)で、選んでいる寸法の文字も変える ==== */
+const DIM_TS = new Set(['dim', 'adim', 'rdim']);
+function selDims() { return selEditable().map(id => byId.get(id)).filter(o => o && DIM_TS.has(o.t)); }
+{
+  const _cur = curTextProp, _set = setTextProp;
+  curTextProp = function (k) {
+    if (k === 'h' && !selTexts().length) { const d = selDims()[0]; if (d) return dimTH(d, dimStdOf(d)); }
+    return _cur.apply(this, arguments);
+  };
+  setTextProp = function (k, v) {
+    if (k === 'h') {
+      const ds = selDims();
+      if (ds.length) {
+        const ts = selTexts();
+        change(() => { ds.forEach(o => { o.h = v; }); ts.forEach(o => { o.h = v; }); });
+        if (typeof invalidateGeo === 'function') invalidateGeo();
+        S.opt[TEXT_OPT.h] = v; updateInfo(); refreshViewbarText(); requestDraw(); cv.focus(); return;
+      }
+    }
+    return _set.apply(this, arguments);
+  };
+}
 /* ==== 取り消し記録: 大きな作業の記録だけ、古くなったら圧縮し、さらにブラウザの保存領域(IndexedDB)へ移す ====
    ・変更の小さい記録(普通の作図・移動など)は、古くてもそのまま持つ → いつでもすぐ戻せる
    ・大きな作業(多くの図形を一度に変えた等)の記録は、新しい5回分を過ぎたら裏で圧縮して保存領域へ

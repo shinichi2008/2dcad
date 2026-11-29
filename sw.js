@@ -1,10 +1,11 @@
 /* 2D作図ツール: 一度開いたら iPad の中に丸ごと取っておき、次からはネットなしでも起動する */
-const CACHE = 'd2-e35ba98d22';
+const CACHE = 'd2-20087cfa60';
 const FILES = ['./', 'index.html', 'manifest.webmanifest', 'icon-180.png', 'icon-192.png', 'icon-512.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim())); });
 self.addEventListener('fetch', e => {
   const r = e.request; if (r.method !== 'GET' || new URL(r.url).origin !== location.origin) return;
+  if (/version\.txt$/.test(new URL(r.url).pathname)) return;   // 版の確認はいつもネットから(取っておかない)
   if (r.mode === 'navigate') {
     // ページ本体: ネットがあれば毎回 GitHub の最新版を取りに行く(index.html を差し替えるだけで更新される)。
     // ネットがない・遅い(4秒)ときは取っておいた版で起動する

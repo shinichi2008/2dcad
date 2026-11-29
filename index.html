@@ -410,6 +410,7 @@ if ((location.protocol === 'https:' || location.hostname === 'localhost') && 'se
 <script>
 'use strict';
 /* ===================== 基本ユーティリティ ===================== */
+const BUILD_ID = '2026-11-29 17:29';
 const APP_NAME = '2D作図ツール', APP_VER = 3;
 const TAU = Math.PI * 2;
 const V = {
@@ -6287,7 +6288,7 @@ MENUS.push(
   ['ツール', [['グリッド設定…', 'settings'], '-', ['スナップの設定…', 'snapcfg'], ['ショートカットキーの設定…', 'keys']]],
   ['文字', [['ヒラギノ角ゴシック', 'fontG', '', () => curTextProp('font') === 'gothic'], ['ヒラギノ明朝', 'fontM', '', () => curTextProp('font') === 'mincho'], '-', ['太字', 'bold', '', () => !!curTextProp('b')], ['斜体', 'ital', '', () => !!curTextProp('i')], '-', ['左揃え', 'tal'], ['中央揃え', 'tac'], ['右揃え', 'tar']]],
   ['ウインドウ', [['パレット: 基本', 'pw:palBasic', '', () => palVis('palBasic')], ['パレット: 属性', 'pw:palAttr', '', () => palVis('palAttr')], ['パレット: ツールセット', 'pw:palSets', '', () => palVis('palSets')], ['パレット: オブジェクト情報', 'pw:palOIP', '', () => palVis('palOIP')], ['パレット: ナビゲーション', 'pw:palNav', '', () => palVis('palNav')], '-', ['ダークモード', 'tgDark', '', () => S.dark]]],
-  ['ヘルプ', [['使い方', 'help']]],
+  ['ヘルプ', [['使い方', 'help'], ['バージョン情報', 'about']]],
 );
 function menuItemsHtml(items) {
   return items.map((it, i) => {
@@ -13519,6 +13520,40 @@ function uzPrefetch() {
   if (typeof ACT !== 'undefined') { ACT.undo = () => undo(); ACT.redo = () => redo(); }
   if (uzCanZip) uzDb();
 }
+/* ==== バージョン情報: いま開いている版と、公開中(GitHub)の最新版を比べる ==== */
+const VER_URL = 'https://shinichi2008.github.io/2dcad/version.txt';
+async function fetchLatestVer() {
+  const url = (location.protocol === 'https:' && /github\.io$/.test(location.hostname) ? './version.txt' : VER_URL) + '?t=' + Date.now();
+  const ctl = typeof AbortController === 'function' ? new AbortController() : null, tm = setTimeout(() => ctl && ctl.abort(), 6000);
+  try { const r = await fetch(url, { cache: 'no-store', signal: ctl ? ctl.signal : undefined }); if (!r.ok) return null; return (await r.text()).trim(); }
+  catch (e) { return null; } finally { clearTimeout(tm); }
+}
+async function updateToLatest() {
+  try { const reg = navigator.serviceWorker && await navigator.serviceWorker.getRegistration(); if (reg) await reg.update(); } catch (e) { }
+  location.reload();
+}
+ACT.about = async function () {
+  const web = location.protocol === 'https:';
+  const body = v => `<div style="line-height:1.9">この版: <b>${BUILD_ID}</b><br>公開中の最新版: <b>${v}</b></div>`;
+  showModal('バージョン情報', body('確認しています…'), [['閉じる', 0, true]]);
+  const v = await fetchLatestVer();
+  if ($('modal').classList.contains('hidden') || $('modalTitle').textContent !== 'バージョン情報') return;
+  if (!v) { $('modalBody').innerHTML = body('確認できませんでした(オフラインなど)') + '<div style="color:#666;margin-top:6px">ネットにつながっているときに、もう一度開いてください。</div>'; return; }
+  if (v === BUILD_ID) { $('modalBody').innerHTML = body(v) + '<div style="color:#1a7f37;margin-top:6px">最新版です。</div>'; return; }
+  if (v < BUILD_ID) { $('modalBody').innerHTML = body(v) + '<div style="color:#666;margin-top:6px">この版の方が新しいです(公開がまだ反映されていない可能性があります)。</div>'; return; }
+  $('modalBody').innerHTML = body(v) + (web
+    ? '<div style="color:#c0392b;margin-top:6px">新しい版があります。「更新する」で読み込み直します(作業中の図面は先に保存してください)。</div>'
+    : '<div style="color:#c0392b;margin-top:6px">新しい版があります。最新のHTMLファイルに置き換えてください。</div>');
+  if (web) {
+    const bb = $('modalBtns'), b = document.createElement('button'); b.textContent = '更新する'; b.className = 'primary';
+    b.onclick = () => { $('modal').classList.add('hidden'); updateToLatest(); }; bb.prepend(b);
+  }
+};
+/* ホーム画面から開いたとき(https)は、起動して少したったら裏で確かめ、新しい版があれば知らせる */
+if (location.protocol === 'https:') setTimeout(async () => {
+  const v = await fetchLatestVer();
+  if (v && v > BUILD_ID && typeof setHint === 'function') setHint('新しい版があります: ヘルプ → バージョン情報 から更新できます');
+}, 8000);
 /* ===================== スマートカーソル(VW 風): 吸着した点の種類でカーソルの形と表示を変える ===================== */
 {
   // 吸着の種類 → 印の形

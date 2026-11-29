@@ -12862,7 +12862,8 @@ const PJ = {
   job: null, raf: 0, snap: null, back: null, snapV: null, exKey: '', excl: null, cacheVer: -1, ver: 0,
   pend: null, dropPend: null, selBaked: '', alt: null, wideFor: '', bg: '#f8f8f1', cvs: {}
 };
-const PS = { memo: null, valid: false, fresh: false, tm: 0 };
+const PS = { memo: null, pk: null, valid: false, fresh: false, tm: 0 };
+const UH = { max: 100, cap: 250e6, prevO: new Map(), prevK: new Map(), recent: [] };
 const pjCanvas = name => PJ.cvs[name] || (PJ.cvs[name] = document.createElement('canvas'));
 PJ.snap = pjCanvas('s1'); PJ.back = pjCanvas('s2');
 const pjHeavy = () => FV.rsMs > 14 && !S.exporting;
@@ -13173,8 +13174,12 @@ function keepSelHas(id) { return S.sel.has(id); }
 /* ---- 元に戻す用の記録: 変えていないときは、前に作った記録を使う ---- */
 {
   const _snap = snapshot;
-  const real = () => { const s = _snap(); PS.memo = s; PS.valid = true; return s; };
-  snapshot = function () { return PS.valid && PS.memo !== null ? PS.memo : real(); };
+  const real = () => { const pk = uhMake(doc), s = uhJoin(pk); uhRecord(s, pk); PS.memo = s; PS.pk = pk; PS.valid = true; return s; };
+  snapshot = function () {
+    if (PS.valid && PS.memo === null && PS.pk) { PS.memo = uhJoin(PS.pk); uhRecord(PS.memo, PS.pk); }   // 元に戻した直後は、必要になってから文字にする
+    return PS.valid && PS.memo !== null ? PS.memo : real();
+  };
+  const curPack = () => PS.valid && PS.pk ? PS.pk : uhPackOf(snapshot());
   change = function (fn) {
     const before = snapshot(); PS.valid = false; fn();
     const now = real();
@@ -13185,24 +13190,24 @@ function keepSelHas(id) { return S.sel.has(id); }
     if (PS.fresh) {   // change() でもう新しい状態を記録してある
       PS.fresh = false;
       const now = PS.memo; if (now === before) return;
-      H.undo.push(before); H.size += before.length; H.redo = [];
-      while (H.undo.length > 1 && (H.undo.length > 80 || H.size > 80e6)) H.size -= H.undo.shift().length;
+      uhPushUndo(before); H.redo = [];
       afterDocChange(); PS.memo = now; PS.valid = true; return;
     }
     // 図形を動かした・変形したあと: 記録だけ先に積み、新しい状態の書き出しは手が空いたときにする
-    H.undo.push(before); H.size += before.length; H.redo = [];
-    while (H.undo.length > 1 && (H.undo.length > 80 || H.size > 80e6)) H.size -= H.undo.shift().length;
+    uhPushUndo(before); H.redo = [];
     afterDocChange(); PS.valid = false; psLater();
   };
   undo = function () {
     if (!H.undo.length) return;
-    H.redo.push(snapshot()); const s = H.undo.pop(); H.size -= s.length; doc = JSON.parse(s); S.sel.clear(); afterDocChange();
-    PS.memo = s; PS.valid = true;
+    const cur = curPack(); H.redo.push(cur); const pk = H.undo.pop(); H.size -= pk.b || 0;
+    doc = uhRestore(pk, cur); uhAdopt(pk); S.sel.clear(); afterDocChange();
+    PS.pk = pk; PS.memo = null; PS.valid = true; clearTimeout(PS.tm); PS.build = null;   // 戻した先の記録はもう手元にある
   };
   redo = function () {
     if (!H.redo.length) return;
-    H.undo.push(snapshot()); const s = H.redo.pop(); doc = JSON.parse(s); S.sel.clear(); afterDocChange();
-    PS.memo = s; PS.valid = true;
+    const cur = curPack(); H.undo.push(cur); H.size += cur.b || 0; const pk = H.redo.pop();
+    doc = uhRestore(pk, cur); uhAdopt(pk); S.sel.clear(); afterDocChange();
+    PS.pk = pk; PS.memo = null; PS.valid = true; clearTimeout(PS.tm); PS.build = null;   // 戻した先の記録はもう手元にある
   };
   const inval = e => {
     if (e && e.type === 'keydown' && (['Shift', 'Control', 'Alt', 'Meta', 'Escape', 'Tab', 'CapsLock'].includes(e.key) || /^F\d+$/.test(e.key))) return;   // 図面を変えないキー
@@ -13223,9 +13228,8 @@ function psLater() {   // 手が空いたときに、次の操作のための記
       const t0 = performance.now();
       while (b.i < b.objs.length && performance.now() - t0 < 6) for (let n = 0; n < 20 && b.i < b.objs.length; n++) b.parts.push(JSON.stringify(b.objs[b.i++]));
       if (b.i < b.objs.length) { setTimeout(step, 0); return; }
-      const mark = '\u0000OBJS\u0000', head = JSON.stringify(Object.assign({}, doc, { objects: mark }));
-      const s = head.replace(JSON.stringify(mark), '[' + b.parts.join(',') + ']');
-      if (PS.build === b && !PS.valid) { PS.memo = s; PS.valid = true; }
+      const pk = uhMake(doc, b.parts), s = uhJoin(pk);
+      if (PS.build === b && !PS.valid) { uhRecord(s, pk); PS.memo = s; PS.pk = pk; PS.valid = true; }
       PS.build = null;
     };
     setTimeout(step, 0);
@@ -13269,6 +13273,76 @@ function psLater() {   // 手が空いたときに、次の操作のための記
     }
   };
 }
+
+/* ---- 元に戻す記録の持ち方: 図形ごとに分けて持ち、変わっていない図形は前の記録と同じものを使い回す。
+        大きな図面でも、変えた分だけしか増えないので、回数を多く残せる ---- */
+function uhMake(d, parts) {
+  const ks = [], os = [], ids = []; let b = 0;
+  for (const k of Object.keys(d)) {
+    if (k === 'objects') { ks.push([k, null]); continue; }
+    let v = JSON.stringify(d[k]); if (v === undefined) continue;
+    const p = UH.prevK.get(k); if (p === v) v = p; else b += v.length;
+    ks.push([k, v]);
+  }
+  const objs = d.objects || [];
+  for (let i = 0; i < objs.length; i++) {
+    const o = objs[i], id = o && o.id != null ? o.id : '#' + i;
+    let v = parts ? parts[i] : JSON.stringify(o); if (v === undefined) v = 'null';
+    const p = UH.prevO.get(id); if (p === v) v = p; else b += v.length;
+    os.push(v); ids.push(id);
+  }
+  const pk = { k: ks, o: os, ids, b };
+  uhAdopt(pk); return pk;
+}
+function uhAdopt(pk) {
+  UH.prevK = new Map(pk.k); const m = new Map();
+  for (let i = 0; i < pk.ids.length; i++) m.set(pk.ids[i], pk.o[i]);
+  UH.prevO = m;
+}
+function uhJoin(pk) {
+  const a = [];
+  for (const [k, v] of pk.k) a.push(JSON.stringify(k) + ':' + (k === 'objects' ? '[' + pk.o.join(',') + ']' : v));
+  return '{' + a.join(',') + '}';
+}
+function uhRecord(s, pk) { UH.recent = [{ s, pk }].concat(UH.recent.filter(r => r.pk !== pk)).slice(0, 2); }
+function uhPackOf(s) {
+  for (const r of UH.recent) if (r.s === s) return r.pk;
+  const pk = uhMake(JSON.parse(s)); uhRecord(s, pk); return pk;   // 念のため(普通はここに来ない)
+}
+function uhPushUndo(before) {
+  const pk = uhPackOf(before); H.undo.push(pk); H.size += pk.b || 0;
+  UH.recent = UH.recent.filter(r => r.pk !== pk);   // 記録に入れたら文字列の方は手放す(メモリ節約)
+  if (H.undo.length > UH.max) { H.undo.splice(0, H.undo.length - UH.max); H.size = uhBytes(); }
+  if (H.size > UH.cap) {   // 実際に使っている量を数え直して、超えていたら古いものから捨てる
+    H.size = uhBytes();
+    while (H.undo.length > 1 && H.size > UH.cap) { H.undo.shift(); H.size = uhBytes(); }
+  }
+}
+function uhBytes() {
+  const seen = new Set(); let n = 0;
+  const add = v => { if (v && !seen.has(v)) { seen.add(v); n += v.length; } };
+  for (const pk of H.undo) { if (typeof pk === 'string') { n += pk.length; continue; } for (const [, v] of pk.k) add(v); for (const v of pk.o) add(v); }
+  return n;
+}
+
+/* 元に戻す/やり直し: 変わっていない図形はそのまま使い、変わった図形だけ読み直す(全体を読み直さないので速い) */
+function uhRestore(pk, cur) {
+  const nd = {}, curK = new Map(cur.k), at = new Map(), old = doc.objects || [];
+  for (let i = 0; i < cur.ids.length; i++) at.set(cur.ids[i], i);
+  for (const [k, v] of pk.k) {
+    if (k === 'objects') {
+      const arr = new Array(pk.o.length);
+      for (let i = 0; i < pk.o.length; i++) {
+        const j = at.get(pk.ids[i]);
+        arr[i] = j !== undefined && cur.o[j] === pk.o[i] && old[j] ? old[j] : JSON.parse(pk.o[i]);
+      }
+      nd.objects = arr;
+    } else nd[k] = curK.get(k) === v && k in doc ? doc[k] : JSON.parse(v);
+  }
+  return nd;
+}
+/* メニューやボタンが古い元に戻す処理を直接持っているので、新しい方に差し替える */
+if (typeof ACT !== 'undefined') { ACT.undo = () => undo(); ACT.redo = () => redo(); }
 /* ===================== スマートカーソル(VW 風): 吸着した点の種類でカーソルの形と表示を変える ===================== */
 {
   // 吸着の種類 → 印の形

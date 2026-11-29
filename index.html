@@ -410,7 +410,7 @@ if ((location.protocol === 'https:' || location.hostname === 'localhost') && 'se
 <script>
 'use strict';
 /* ===================== 基本ユーティリティ ===================== */
-const BUILD_ID = '2026-11-29 17:29';
+const BUILD_ID = '2026-11-29 18:23';
 const APP_NAME = '2D作図ツール', APP_VER = 3;
 const TAU = Math.PI * 2;
 const V = {
@@ -11873,6 +11873,16 @@ function importD2VW(x) {
     if (s.grad) r.grad = grIn(s.grad);
     return r;
   };
+  /* 寸法規格: Vectorworks の規格名ごとに、ツールの寸法規格を作る(中身がわかっている規格はその設定、それ以外は名前だけ同じで初期設定) */
+  const dsMap = new Map(), dsCount = new Map();
+  const dsOf = n => {
+    dsCount.set(n, (dsCount.get(n) || 0) + 1);
+    let s = dsMap.get(n); if (s) return s.id;
+    if (!d.dimStds || !d.dimStds.length) d.dimStds = clone(DIMSTD_PRESETS);
+    const k = VW_DIMSTD[n], base = DIMSTD_PRESETS[0];
+    s = Object.assign(clone(base), k || {}, { id: 'vw:' + n, name: n });
+    d.dimStds.push(s); dsMap.set(n, s); return s.id;
+  };
   const skipped = {};
   const conv = (o, layer) => {
     const b = { id: uid(), layer, cls: cls(o.cls) }, s = st(o.st); if (s && Object.keys(s).length) b.st = s;
@@ -11886,7 +11896,9 @@ function importD2VW(x) {
       case 'dim': {
         let px = o.px, py = o.py; const L = Math.hypot(o.x2 - o.x1, o.y2 - o.y1), D = Math.hypot(px - o.x1, py - o.y1);
         if (!(isFinite(px) && isFinite(py)) || (D > 1e6 && D > L * 100)) { px = (o.x1 + o.x2) / 2; py = (o.y1 + o.y2) / 2; }   // 古いスクリプトで寸法線の位置が遠くへ飛んだもの
-        return Object.assign(b, { t: 'dim', x1: o.x1, y1: o.y1, x2: o.x2, y2: o.y2, px, py, mode: o.mode || 'aligned', h: (o.pt > 0 ? o.pt : 7) * PT });
+        const r = Object.assign(b, { t: 'dim', x1: o.x1, y1: o.y1, x2: o.x2, y2: o.y2, px, py, mode: o.mode || 'aligned', h: (o.pt > 0 ? o.pt : 7) * PT });
+        if (o.std) r.std = dsOf(o.std);
+        return r;
       }
       case 'wall': return Object.assign(b, { t: 'wall', x1: o.x1, y1: o.y1, x2: o.x2, y2: o.y2, th: o.th > 0 ? o.th : 120 });
       case 'group': { const objs = (o.objs || []).map(ch => conv(ch, layer)).filter(Boolean); if (objs.length) return Object.assign(b, { t: 'group', objs }); break; }
@@ -11900,6 +11912,7 @@ function importD2VW(x) {
   };
   for (const o of x.objects) { const r = conv(o, layerOf(o)); if (r) d.objects.push(r); }
   if (!d.layers.length) d.layers.push({ id: uid(), type: 'design', name: 'レイヤ-1', vis: 1, lock: false, scale: 50 });
+  if (dsCount.size) d.dimStd = 'vw:' + [...dsCount].sort((p, q) => q[1] - p[1])[0][0];   // 新しく描く寸法は、いちばん多く使われている規格で
   const act = x.active && (lays.get(x.active) || shs.get(x.active));   // Vectorworks で開いていたレイヤを開く
   d.activeLayer = act ? act.id : (d.layers.find(l => l.vis) || d.layers[0]).id; d.activeClass = byCls.get('一般').id;
   return { doc: d, skipped };
@@ -11937,6 +11950,16 @@ ACT.vwxIn = async () => {
   add('取り込む', ['Vectorworks 交換ファイル取り込み…(.d2vw.gz)', 'vwxIn']);
   add('取り出す', ['Vectorworks 交換ファイル取り出し…(.d2vw.json)', 'vwxOut']);
 }
+
+/* Vectorworks の寸法規格の中身(VW の「カスタム寸法規格の編集」で確かめた値。長さは用紙上の mm)。
+   VW の欄: 上から「文字と寸法線の間」「(寸法線のはみ出し)」「補助線の寸法線から先」「補助線の固定長」「図形と補助線の間」 */
+const VW_DIMSTD = {
+  'SAL1': { mark: 'dot', mSize: 0.6, txtOff: 0.1, dimExt: 0, ext: 1, gap: 0.6, fixed: false, tPos: 'above' },
+  'SAL2': { mark: 'dot', mSize: 0.6, txtOff: 0.2, dimExt: 0, ext: 0, gap: 0.3, fixed: false, tPos: 'above' },
+  'SAL3': { mark: 'dot', mSize: 0.6, txtOff: 0.2, dimExt: 0, ext: 0, gap: 0.3, fixed: false, tPos: 'above' },
+  '寸法3': { mark: 'dot', mSize: 0.6, txtOff: 0.01, dimExt: 0, ext: 0, gap: 0.04, fixed: false, tPos: 'above' },
+  '寸法3矢印': { mark: 'arrow', mSize: 2, txtOff: 0.01, dimExt: 0, ext: 0, gap: 0.04, fixed: false, tPos: 'above' },
+};
 
 /* ===================== 2026-11-27 追加: 文字の改行 / パレットの自由配置 / 用紙スナップ / 白い画面 ===================== */
 

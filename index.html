@@ -410,7 +410,7 @@ if ((location.protocol === 'https:' || location.hostname === 'localhost') && 'se
 <script>
 'use strict';
 /* ===================== 基本ユーティリティ ===================== */
-const BUILD_ID = '2026-11-29 18:58';
+const BUILD_ID = '2026-12-09 11:44';
 const APP_NAME = '2D作図ツール', APP_VER = 3;
 const TAU = Math.PI * 2;
 const V = {
@@ -9358,7 +9358,7 @@ ACT.vpUpdate = () => { S.dirty = true; requestDraw(); setHint('ビューポー�
       I('図形からオブジェクトを作成…', 'shapeToWalls'), I('図形に壁をはめ込む…', 'shapeToWalls'), NOOP('壁の頂点をリセット…'), I('壁から多角形を作成…', 'wallToPoly'),
       ['空間計画', [NOOP('モデルから平面計画…'), NOOP('隣接マトリックス取り込み…'), I('図形からスペースを作成', 'shapeToSpace'), NOOP('壁からスペースを作成…'), NOOP('スペースから壁を作成…'), NOOP('スペースを更新…')]], NOOP('外壁を採寸…'), '-',
       NOOP('壁の突出を作成…'), NOOP('壁の窪みを作成…'), NOOP('階段状の壁を作成…'), NOOP('3Dオブジェクトとスラブを噛み合わせる…'), '-', ['地形', [NOOP('(未対応)')]], ['測量', [NOOP('(未対応)')]], NOOP('IFCデータ…'), NOOP('軸組作成'), ['電気', [NOOP('(未対応)')]], ['機械', [NOOP('(未対応)')]], '-', I('ビューポートを作成…', 'vport')]],
-    ['ツール', [I('オーガナイザ…', 'organizer'), I('レイヤ/クラスを編集…', 'organizer'), NOOP('名前一括変更…'), NOOP('データマネージャ…'), NOOP('Solibriダイレクト…'), ['レポート', [NOOP('レポートを作成…'), NOOP('図面リストを作成…')]], ['データベース', [NOOP('(未対応)')]], ['レコード', [NOOP('(未対応)')]],
+    ['ツール', [I('寸法の照合(VWとの食い違い)…', 'dimcheck'), '-', I('オーガナイザ…', 'organizer'), I('レイヤ/クラスを編集…', 'organizer'), NOOP('名前一括変更…'), NOOP('データマネージャ…'), NOOP('Solibriダイレクト…'), ['レポート', [NOOP('レポートを作成…'), NOOP('図面リストを作成…')]], ['データベース', [NOOP('(未対応)')]], ['レコード', [NOOP('(未対応)')]],
       ['原点', [NOOP('ユーザー原点指定…'), NOOP('基準原点を表示'), I('基準原点を中心にすべてのオブジェクトを移動', 'centerAll')]], I('グリッド設定…', 'settings'), I('不要情報消去…', 'purge'), NOOP('イメージを圧縮…'), I('クイック検索…', 'quickSearch'), NOOP('特定図形を編集…'), I('図形選択マクロ…', 'selMacro'), NOOP('ツールマクロ…'), '-',
       NOOP('プラグインスタイルを作成…'), ['プラグイン', [NOOP('(未対応)')]], ['ユーティリティ', [I('不要情報消去…', 'purge'), NOOP('シンボルのクラス属性変更…')]], NOOP('マリオネットコマンド'), NOOP('移行マネージャ…'), '-',
       ['オプション', [I('環境設定…', 'settings'), I('マーカーを編集…', 'markerDlg'), NOOP('線の太さ…')]], ['作業画面', [I('現在の作業画面を編集…(マイパレット)', 'myPalEdit'), I('作業画面の編集…(ショートカットキー)', 'keys')]], '-',
@@ -10889,7 +10889,7 @@ const oiIn = (id, v, w) => `<input type="text" id="${id}" value="${v}" ${w ? `st
 /* 寸法: 前記号・後記号・精度・寸法値の表示・寸法補助線の表示 */
 {
   let CUR = null;
-  const _dt = dimTxt; dimTxt = function (v, S0) { const o = CUR; if (o && o.dec !== undefined) S0 = Object.assign({}, S0, { dec: o.dec }); const s = _dt(v, S0); return o ? (o.pre || '') + s + (o.suf || '') : s; };
+  const _dt = dimTxt; dimTxt = function (v, S0) { const o = CUR; if (o && o.dec !== undefined) S0 = Object.assign({}, S0, { dec: o.dec }); if (o && o.sep !== undefined) S0 = Object.assign({}, S0, { sep: o.sep }); const s = _dt(v, S0); return o ? (o.pre || '') + s + (o.suf || '') : s; };
   const _dp = dimPrims;
   dimPrims = function (o, sc) {
     if (!o.pre && !o.suf && o.dec === undefined && !o.hideVal && !o.ext) return _dp(o, sc);
@@ -11898,6 +11898,7 @@ function importD2VW(x) {
         if (!(isFinite(px) && isFinite(py)) || (D > 1e6 && D > L * 100)) { px = (o.x1 + o.x2) / 2; py = (o.y1 + o.y2) / 2; }   // 古いスクリプトで寸法線の位置が遠くへ飛んだもの
         const r = Object.assign(b, { t: 'dim', x1: o.x1, y1: o.y1, x2: o.x2, y2: o.y2, px, py, mode: o.mode || 'aligned', h: (o.pt > 0 ? o.pt : 7) * PT });
         if (o.std) r.std = dsOf(o.std);
+        if (o.vtxt) vwDimText(r, String(o.vtxt), typeof o.vfull === 'string' ? o.vfull : '');
         return r;
       }
       case 'wall': return Object.assign(b, { t: 'wall', x1: o.x1, y1: o.y1, x2: o.x2, y2: o.y2, th: o.th > 0 ? o.th : 120 });
@@ -11962,7 +11963,7 @@ ACT.vwxIn = async () => {
     if (doc.objects.length && !confirm('今の図面を閉じて、Vectorworks の図面を開きますか?(保存していない内容は消えます)')) return;
     loadDocObject(d);
     const sk = Object.entries(skipped).map(([k, n]) => `${k}×${n}`).join('、');
-    setHint(`「${f.name}」を開きました(クラス ${d.classes.length}・デザインレイヤ ${d.layers.length}・シートレイヤ ${d.sheets.length}・図形 ${d.objects.length})${sk ? '。読めなかった図形: ' + sk : ''}`);
+    setHint(`「${f.name}」を開きました(クラス ${d.classes.length}・デザインレイヤ ${d.layers.length}・シートレイヤ ${d.sheets.length}・図形 ${d.objects.length})${sk ? '。読めなかった図形: ' + sk : ''}${dimDiffNote(d)}`);
   } catch (e) { alert('開けませんでした: ' + e.message); }
 };
 {
@@ -11990,6 +11991,53 @@ const VW_DIMSTD = {
   'SAL3': { mark: 'dot', mSize: 0.5, txtOff: 0.2, dimExt: 0, ext: 0.3, gap: 0, fixed: false, tPos: 'above' },
   '寸法3': { mark: 'dot', mSize: 0.5, txtOff: 0.01, dimExt: 0, ext: 0.04, gap: 0, fixed: false, tPos: 'above' },
   '寸法3矢印': { mark: 'arrow', mSize: 2, txtOff: 0.01, dimExt: 0, ext: 0.04, gap: 0, fixed: false, tPos: 'above' },
+};
+
+/* VW が表示している寸法の文字に合わせる: 小数の桁数・3桁区切り・前後の文字・書き換えた寸法値。
+   あわせて、図形から計算した長さと VW の表示が食い違っていないかを調べて印を付ける */
+function vwDimText(r, vt, full) {
+  const t = vt.trim(), m = /^-?[\d,]*(?:\.(\d+))?$/.exec(t);
+  if (m) {
+    r.dec = m[1] ? m[1].length : 0;
+    if (t.includes(',')) r.sep = true;
+    const shown = parseFloat(t.replace(/,/g, ''));
+    const dx = r.x2 - r.x1, dy = r.y2 - r.y1;
+    const val = r.mode === 'h' ? Math.abs(dx) : r.mode === 'v' ? Math.abs(dy) : Math.hypot(dx, dy);
+    const tol = 0.5 * Math.pow(10, -r.dec) + 1e-6;
+    r.vwVal = shown;
+    if (isFinite(shown) && Math.abs(val - shown) > tol) r.vwDiff = +(val - shown).toFixed(3);
+  }
+  const f = (full || '').trim();
+  if (f && f !== t) {
+    const i = f.indexOf(t);
+    if (i >= 0) { const pre = f.slice(0, i), suf = f.slice(i + t.length); if (pre) r.pre = pre; if (suf) r.suf = suf; }
+    else { r.txt = f; r.vwOverride = true; }   // 寸法値を書き換えている
+  }
+}
+
+function dimDiffNote(d) {
+  const ds = d.objects.filter(o => o.t === 'dim' && o.vwVal !== undefined);
+  if (!ds.length) return '';
+  const n = ds.filter(o => o.vwDiff !== undefined).length + d.objects.filter(o => o.t === 'dim' && o.vwOverride).length;
+  return n ? `。VW の表示と合わない寸法 ${n} 個(ツール → 寸法の照合 で確認)` : `。寸法 ${ds.length} 個は VW の表示と一致`;
+}
+/* ツール → 寸法の照合: VW の表示と、図形から計算した長さが食い違う寸法・寸法値を書き換えている寸法を一覧にする */
+function dimLenNow(o) { const dx = o.x2 - o.x1, dy = o.y2 - o.y1; return o.mode === 'h' ? Math.abs(dx) : o.mode === 'v' ? Math.abs(dy) : Math.hypot(dx, dy); }
+ACT.dimcheck = async function () {
+  const all = doc.objects.filter(o => o.t === 'dim' && (o.vwVal !== undefined || o.vwOverride));
+  if (!all.length) { setHint('VW から取り込んだ寸法の表示値がありません(新しい取り出しスクリプトで取り出した図面で使えます)'); return; }
+  const bad = all.filter(o => o.vwOverride || Math.abs(dimLenNow(o) - o.vwVal) > 0.5 * Math.pow(10, -(o.dec || 0)) + 1e-6);
+  const ln = o => findLayer(o.layer) ? findLayer(o.layer).name : '';
+  const rows = bad.slice(0, 60).map(o => o.vwOverride
+    ? `<tr><td>${esc(ln(o))}</td><td>${esc(o.txt || '')}</td><td>${dimLenNow(o).toFixed(o.dec || 0)}</td><td>書き換え</td></tr>`
+    : `<tr><td>${esc(ln(o))}</td><td>${o.vwVal}</td><td>${dimLenNow(o).toFixed(3)}</td><td>${(dimLenNow(o) - o.vwVal).toFixed(3)}</td></tr>`).join('');
+  const body = bad.length
+    ? `<div style="margin-bottom:6px">VW から取り込んだ寸法 ${all.length} 個のうち、${bad.length} 個が VW の表示と合いません。</div>
+       <div style="max-height:320px;overflow:auto"><table style="font-size:12px;border-collapse:collapse" border="1" cellpadding="3"><tr><th>レイヤ</th><th>VWの表示</th><th>計算した長さ</th><th>差</th></tr>${rows}</table></div>
+       ${bad.length > 60 ? `<div>…ほか ${bad.length - 60} 個</div>` : ''}`
+    : `VW から取り込んだ寸法 ${all.length} 個は、すべて VW の表示と一致しています。`;
+  const v = await showModal('寸法の照合', body, bad.length ? [['閉じる', null], ['この寸法を選んで見る', 'sel', true]] : [['閉じる', null, true]]);
+  if (v === 'sel') { S.sel = new Set(bad.map(o => o.id)); updateInfo(); ACT.zoomsel(); requestDraw(); }
 };
 
 /* ===================== 2026-11-27 追加: 文字の改行 / パレットの自由配置 / 用紙スナップ / 白い画面 ===================== */

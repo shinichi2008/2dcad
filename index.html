@@ -410,7 +410,7 @@ if ((location.protocol === 'https:' || location.hostname === 'localhost') && 'se
 <script>
 'use strict';
 /* ===================== 基本ユーティリティ ===================== */
-const BUILD_ID = '2026-12-11 05:47';
+const BUILD_ID = '2026-12-11 05:53';
 const APP_NAME = '2D作図ツール', APP_VER = 3;
 const TAU = Math.PI * 2;
 const V = {
@@ -13823,7 +13823,8 @@ if (location.protocol === 'https:') setTimeout(async () => {
      claudeRequest = { format:'d2-claude-request', version:1, created, build, file, note,
        image: 画像のファイル名, view: { z, tx, ty, w, h, dpr },   // 画面: sx = x*z+tx, sy = -y*z+ty(CSS px)。画像の px = 画面の CSS px × dpr
        marks: [ { t:'stroke', pts:[[x,y],…] } | { t:'note', p:[x,y], text } ] }   // x, y は図面の座標(mm)
-   赤入れは図面の図形ではないので、取り消し・保存の対象にはならない(このブラウザの中にだけ取っておく) */
+   赤入れは図面の図形ではないので、取り消し・保存の対象にはならない(このブラウザの中にだけ取っておく)
+   この機能は最初は隠してある。左上の「2D作図」を5回続けて押すと、その端末(そのブラウザ)でだけ出る/隠れる */
 const MK = { on: false, mode: 'pen', finger: false, marks: [], cur: null, pid: null, prevTool: null, penSeen: false };
 {
   const KEY = 'draft2d.markup';
@@ -13877,11 +13878,31 @@ body.markup #cv{cursor:crosshair}
     else if (k.dataset.k === 'send') mkSend();
     else if (k.dataset.k === 'end') mkEnd();
   });
-  ACT.claudeMark = () => MK.on ? mkEnd() : mkStart();
-  ACT.claudeSend = () => mkSend();
-  { const f = MENUS.find(m => m[0] === 'ファイル'); if (f) f[1].push('-', ['Claudeに修正依頼(赤入れ)', 'claudeMark', '', () => MK.on], ['赤入れを Claude に送る…', 'claudeSend']); }
-  { const tb = document.getElementById('touchBar'); if (tb) { const b = document.createElement('button'); b.dataset.x = 'markup'; b.textContent = '赤入れ'; b.title = 'Claude への修正依頼(赤入れ)'; b.style.color = '#c4161c';
-      const hide = tb.querySelector('[data-t=hide]'); tb.insertBefore(b, hide || null); b.addEventListener('click', e => { e.stopPropagation(); ACT.claudeMark(); }); } }
+  ACT.claudeMark = () => { if (!MK.enabled) return; MK.on ? mkEnd() : mkStart(); };
+  ACT.claudeSend = () => MK.enabled ? mkSend() : undefined;
+  /* ---- 出す・隠す(この端末だけ) ---- */
+  const EKEY = 'draft2d.claudeOn';
+  try { MK.enabled = localStorage.getItem(EKEY) === '1'; } catch (e) { MK.enabled = false; }
+  const MI_ITEMS = ['-', ['Claudeに修正依頼(赤入れ)', 'claudeMark', '', () => MK.on], ['赤入れを Claude に送る…', 'claudeSend']];
+  const fileMenu = () => { const f = MENUS.find(m => m[0] === 'ファイル'); return f && f[1]; };
+  let tbBtn = null;
+  { const tb = document.getElementById('touchBar'); if (tb) { tbBtn = document.createElement('button'); tbBtn.dataset.x = 'markup'; tbBtn.textContent = '赤入れ'; tbBtn.title = 'Claude への修正依頼(赤入れ)'; tbBtn.style.color = '#c4161c';
+      const hide = tb.querySelector('[data-t=hide]'); tb.insertBefore(tbBtn, hide || null); tbBtn.addEventListener('click', e => { e.stopPropagation(); ACT.claudeMark(); }); } }
+  function applyEnabled() {
+    const items = fileMenu();
+    if (items) { const i = items.indexOf(MI_ITEMS[1]); if (MK.enabled && i < 0) items.push(...MI_ITEMS); if (!MK.enabled && i >= 0) items.splice(i - 1, 3); }
+    if (tbBtn) tbBtn.style.display = MK.enabled ? '' : 'none';
+  }
+  applyEnabled();
+  function setEnabled(on) {
+    MK.enabled = !!on; try { on ? localStorage.setItem(EKEY, '1') : localStorage.removeItem(EKEY); } catch (e) { }
+    if (!on && MK.on) mkEnd();
+    applyEnabled();
+    setHint(on ? 'この端末で「Claudeに修正依頼(赤入れ)」を出しました(ファイルメニューと下のボタン「赤入れ」)' : 'この端末で「Claudeに修正依頼(赤入れ)」を隠しました');
+  }
+  { const brand = document.querySelector('#menubar .brand');
+    if (brand) { let n = 0, t0 = 0;
+      brand.addEventListener('pointerup', () => { const t = performance.now(); if (t - t0 > 2500) n = 0; if (!n) t0 = t; if (++n >= 5) { n = 0; setEnabled(!MK.enabled); } }); } }
 
   /* ---- 書き込み(画面の CSS px と図面座標) ---- */
   const scr = e => { const r = cv.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
@@ -14015,7 +14036,7 @@ body.markup #cv{cursor:crosshair}
   { const _ld = loadDocObject; loadDocObject = function (d) {
       const q = d && d.claudeRequest; if (q) delete d.claudeRequest;
       const r = _ld.apply(this, arguments);
-      if (q && Array.isArray(q.marks) && q.marks.length) { MK.marks = q.marks.filter(m => m && (m.t === 'stroke' ? Array.isArray(m.pts) : m.t === 'note')); store(); setTimeout(() => { if (!MK.on) mkStart(); setHint('修正依頼の図面を開きました(赤入れも戻しました)'); }, 0); }
+      if (q && MK.enabled && Array.isArray(q.marks) && q.marks.length) { MK.marks = q.marks.filter(m => m && (m.t === 'stroke' ? Array.isArray(m.pts) : m.t === 'note')); store(); setTimeout(() => { if (!MK.on) mkStart(); setHint('修正依頼の図面を開きました(赤入れも戻しました)'); }, 0); }
       return r;
     }; }
 }
